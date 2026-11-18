@@ -22,7 +22,7 @@ timing-resistant-secret-traits = []
 [dependencies]
 base64 = { version = "0.23", default-features = false, features = ["std"] }
 thiserror = "2.0"
-jiff = { version = "0.2.35", default-features = false, features = ["std", "serde"] }
+jiff = { version = "1.0", default-features = false, features = ["std", "serde"] }
 http = "1.0"
 rand = "0.10"
 serde = { version = "1.0", features = ["derive"] }

@@ -24,7 +24,9 @@ provide a [custom client](https://docs.rs/oauth2/latest/oauth2/#http-clients):
 
 ## Minimum Supported Rust Version (MSRV)
 
-The MSRV for *5.1* and newer releases of this crate is Rust **1.71** (**1.71.1** for `oauth2-ureq`).
+The MSRV for *6.0* and newer releases of this crate is Rust **1.85**.
+
+The MSRV for *5.1.y* releases of this crate is Rust **1.71**.
 
 The MSRV for *5.0.y* releases of this crate is Rust **1.65**.
 

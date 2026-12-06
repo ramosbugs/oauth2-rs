@@ -220,7 +220,7 @@ where
     pub(crate) _phantom: PhantomData<(TR, EF)>,
 }
 
-impl<'a, 'b, TR, EF> DeviceAccessTokenRequest<'a, 'b, TR, EF>
+impl<'a, TR, EF> DeviceAccessTokenRequest<'a, '_, TR, EF>
 where
     TR: TokenResponse,
     EF: ExtraDeviceAuthorizationFields,
@@ -481,7 +481,7 @@ where
 {
     struct NumOrNull;
 
-    impl<'de> serde::de::Visitor<'de> for NumOrNull {
+    impl serde::de::Visitor<'_> for NumOrNull {
         type Value = u64;
 
         fn expecting(&self, formatter: &mut Formatter) -> std::fmt::Result {

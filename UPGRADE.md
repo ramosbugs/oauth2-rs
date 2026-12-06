@@ -5,6 +5,10 @@
 The `oauth2` crate no longer bundles any HTTP clients. Clients are now provided by separate crates,
 or you can implement the `AsyncHttpClient` and/or `SyncHttpClient` traits for custom clients.
 
+### Upgrade Rust to 1.85 or newer
+
+The minimum supported Rust version (MSRV) is now 1.85.
+
 ### Use the `oauth2-reqwest` crate for the `reqwest` HTTP client
 
 The `oauth2` crate no longer depends on `reqwest`. The `reqwest` client is now provided by the

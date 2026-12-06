@@ -18,9 +18,27 @@ use std::marker::PhantomData;
 /// (De)serializes optional timestamps as integer seconds since the Unix epoch.
 mod ts_seconds_option {
     use jiff::Timestamp;
-    use serde::{Deserialize, Deserializer};
+    use serde::{Deserialize, Deserializer, Serializer};
 
-    pub use jiff::fmt::serde::timestamp::second::optional::serialize;
+    /// Rounds timestamps down to the nearest second.
+    pub fn serialize<S>(timestamp: &Option<Timestamp>, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: Serializer,
+    {
+        match timestamp {
+            None => serializer.serialize_none(),
+            Some(timestamp) => {
+                // `Timestamp::as_second` truncates toward zero. Round pre-epoch timestamps with a
+                // fractional second down instead, as earlier releases of this crate did.
+                let secs = if timestamp.subsec_nanosecond() < 0 {
+                    timestamp.as_second() - 1
+                } else {
+                    timestamp.as_second()
+                };
+                serializer.serialize_some(&secs)
+            }
+        }
+    }
 
     /// Clamps timestamps to the range supported by [`Timestamp`].
     ///
@@ -510,6 +528,14 @@ mod tests {
                 "9223372036854775807",
                 Some(Timestamp::from_second(253402207200).unwrap()),
             ),
+            // The smallest supported timestamp, in seconds.
+            ("-377705023201", Some(Timestamp::MIN)),
+            // Values just outside the supported range.
+            (
+                "253402207201",
+                Some(Timestamp::from_second(253402207200).unwrap()),
+            ),
+            ("-377705023202", Some(Timestamp::MIN)),
             ("-9223372036854775808", Some(Timestamp::MIN)),
         ] {
             let response = parse(json).unwrap();
@@ -520,6 +546,47 @@ mod tests {
 
         parse("1.5").unwrap_err();
         parse(r#""1604073517""#).unwrap_err();
+        parse(r#""2020-10-30T15:58:37Z""#).unwrap_err();
+    }
+
+    #[test]
+    fn test_token_introspection_timestamps_round_trip() {
+        for json in [
+            r#"{"active":true,"exp":1604073517,"iat":-1,"nbf":0}"#,
+            // The smallest and largest supported timestamps, in seconds.
+            r#"{"active":true,"exp":253402207200,"iat":-377705023201}"#,
+            r#"{"active":true}"#,
+        ] {
+            let response =
+                serde_json::from_str::<crate::basic::BasicTokenIntrospectionResponse>(json)
+                    .unwrap();
+            assert_eq!(json, serde_json::to_string(&response).unwrap());
+        }
+
+        // Null timestamps are omitted.
+        let response = serde_json::from_str::<crate::basic::BasicTokenIntrospectionResponse>(
+            r#"{"active":true,"exp":null,"iat":null,"nbf":null}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            r#"{"active":true}"#,
+            serde_json::to_string(&response).unwrap()
+        );
+    }
+
+    #[test]
+    fn test_token_introspection_timestamps_serialize_rounding_down() {
+        let mut response = serde_json::from_str::<crate::basic::BasicTokenIntrospectionResponse>(
+            r#"{"active":true}"#,
+        )
+        .unwrap();
+        response.set_exp(Some(Timestamp::new(1604073517, 999_999_999).unwrap()));
+        response.set_iat(Some(Timestamp::new(-1, -500_000_000).unwrap()));
+        response.set_nbf(Some(Timestamp::new(0, -1).unwrap()));
+        assert_eq!(
+            r#"{"active":true,"exp":1604073517,"iat":-2,"nbf":-1}"#,
+            serde_json::to_string(&response).unwrap()
+        );
     }
 
     #[test]

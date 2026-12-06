@@ -902,31 +902,63 @@ mod tests {
             )
             .set_token_uri(TokenUrl::new("https://token/here".to_string()).unwrap());
 
-        let now = Timestamp::now();
-        for (expires_in, expected) in [
-            // The current time should be represented exactly, including fractional seconds.
-            (0, now),
-            (300, now + jiff::SignedDuration::from_secs(300)),
-            // Too large for `Timestamp`.
-            (253_402_300_799, Timestamp::MAX),
-            // Too large for `SignedDuration`.
-            (u64::MAX, Timestamp::MAX),
+        // Include a start time before the Unix epoch.
+        for now in [
+            Timestamp::now(),
+            Timestamp::new(-100, -500_000_000).unwrap(),
         ] {
-            let details: StandardDeviceAuthorizationResponse =
-                serde_json::from_value(serde_json::json!({
-                    "device_code": "12345",
-                    "verification_uri": "https://verify/here",
-                    "user_code": "abcde",
-                    "expires_in": expires_in,
-                }))
-                .unwrap();
+            for (expires_in, expected) in [
+                // The current time should be represented exactly, including fractional seconds.
+                (0, now),
+                (300, now + jiff::SignedDuration::from_secs(300)),
+                // Too large for `Timestamp`.
+                (253_402_300_799, Timestamp::MAX),
+                // Too large for `SignedDuration`.
+                (u64::MAX, Timestamp::MAX),
+            ] {
+                let details: StandardDeviceAuthorizationResponse =
+                    serde_json::from_value(serde_json::json!({
+                        "device_code": "12345",
+                        "verification_uri": "https://verify/here",
+                        "user_code": "abcde",
+                        "expires_in": expires_in,
+                    }))
+                    .unwrap();
+                let request = client
+                    .exchange_device_access_token(&details)
+                    .set_time_fn(|| now);
+                assert_eq!(expected, request.compute_timeout(None));
+                assert_eq!(
+                    expected,
+                    request.compute_timeout(Some(Duration::from_secs(expires_in)))
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn test_device_token_fractional_timeout() {
+        let details = new_device_auth_details(20);
+        let client =
+            new_client().set_token_uri(TokenUrl::new("https://token/here".to_string()).unwrap());
+
+        for (start, expected) in [
+            (
+                Timestamp::from_second(1_000_000).unwrap(),
+                Timestamp::new(1_000_001, 500_000_000).unwrap(),
+            ),
+            // The timeout crosses the Unix epoch.
+            (
+                Timestamp::from_second(-1).unwrap(),
+                Timestamp::new(0, 500_000_000).unwrap(),
+            ),
+        ] {
             let request = client
                 .exchange_device_access_token(&details)
-                .set_time_fn(|| now);
-            assert_eq!(expected, request.compute_timeout(None));
+                .set_time_fn(|| start);
             assert_eq!(
                 expected,
-                request.compute_timeout(Some(Duration::from_secs(expires_in)))
+                request.compute_timeout(Some(Duration::from_millis(1500)))
             );
         }
     }

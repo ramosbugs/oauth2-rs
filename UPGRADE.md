@@ -81,6 +81,21 @@ Support for the `curl` HTTP client has been removed, including the `curl` featur
 `oauth2_reqwest::ReqwestBlockingClient` and `oauth2_ureq::UreqClient` (see above). To continue using
 `curl`, implement the `SyncHttpClient` trait for a custom client.
 
+### Enable `getrandom`'s `wasm_js` feature for `wasm32-unknown-unknown` targets
+
+The `rand` dependency has been upgraded to 0.10, which uses `getrandom` 0.4. Following the
+[recommendation](https://docs.rs/getrandom/0.4/getrandom/#webassembly-support) in `getrandom`'s
+documentation, `oauth2` does not enable that crate's `wasm_js` feature. Instead, applications that
+target `wasm32-unknown-unknown` and run in a web browser or other JavaScript environment should add
+a direct dependency on `getrandom` to `Cargo.toml`:
+```toml
+[target.'cfg(all(target_arch = "wasm32", target_os = "unknown"))'.dependencies]
+getrandom = { version = "0.4", features = ["wasm_js"] }
+```
+
+Without this, `getrandom` will fail to compile for `wasm32-unknown-unknown` JavaScript targets. No
+changes are needed for other targets.
+
 ## Upgrading from 4.x to 5.x
 
 The 5.0 release includes breaking changes to address several long-standing API issues, along with

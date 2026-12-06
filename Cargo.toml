@@ -3,6 +3,7 @@ members = [
     "oauth2",
     "oauth2-reqwest",
     "oauth2-ureq",
+    "wasm-test",
 ]
 resolver = "2"
 

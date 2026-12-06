@@ -82,5 +82,18 @@ jobs:
           # https://github.com/chronotope/chrono/issues/499#issuecomment-946388161
           cargo ${CARGO_LOCKED} audit --ignore RUSTSEC-2020-0159
 
+      # `oauth2` requires WASM users to enable `getrandom`'s `wasm_js` feature themselves, which the
+      # `wasm-test` crate does via its own `wasm_js` feature.
       - name: Check WASM build
-        run: cargo ${CARGO_LOCKED} check --target wasm32-unknown-unknown
+        run: cargo ${CARGO_LOCKED} check --target wasm32-unknown-unknown --features wasm-test/wasm_js
+      - name: Check that WASM build fails without wasm_js feature
+        shell: bash
+        run: |
+          LOG="${RUNNER_TEMP}/wasm-test.log"
+          if cargo ${CARGO_LOCKED} check -p wasm-test --target wasm32-unknown-unknown 2>&1 | tee "$LOG"
+          then
+            echo "::error::WASM build unexpectedly succeeded without the wasm_js feature"
+            exit 1
+          fi
+          # Make sure the build failed for the expected reason.
+          grep -F 'you may need to enable the "wasm_js" crate feature' "$LOG"

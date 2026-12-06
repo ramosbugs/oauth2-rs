@@ -1,0 +1,20 @@
+[package]
+name = "wasm-test"
+version = "0.0.0"
+description = "Checks that oauth2 builds for wasm32-unknown-unknown (not published)"
+edition = "2021"
+publish = false
+rust-version = "1.85"
+
+[features]
+# Not enabled by default so that CI can also check that the build fails without it, which ensures that
+# `oauth2` doesn't inadvertently enable `getrandom`'s `wasm_js` feature.
+wasm_js = ["dep:getrandom"]
+
+[dependencies]
+oauth2 = { path = "../oauth2" }
+
+# This is the configuration that the `oauth2` crate docs tell WebAssembly users to add. This version
+# must match the `getrandom` version used by `oauth2`'s `rand` dependency.
+[target.'cfg(all(target_arch = "wasm32", target_os = "unknown"))'.dependencies]
+getrandom = { version = "0.4", features = ["wasm_js"], optional = true }

@@ -173,6 +173,33 @@ The 5.0 release of this crate depends on the new stable [`http`](https://docs.rs
 1.0 release, which affects various public interfaces. In particular, `reqwest` has been upgraded
 to 0.12, which uses `http` 1.0.
 
+> [!NOTE]
+> The `reqwest` dependency was subsequently bumped to **0.13**. On reqwest 0.13, the `rustls-tls`
+> feature maps to reqwest's `rustls` feature (which selects the `aws-lc-rs` provider). See the
+> [Post-Quantum Cryptography](#post-quantum-cryptography) section below for details.
+
+#### Post-Quantum Cryptography
+
+As of `reqwest` 0.13 / `rustls` 0.23.48, the default `rustls-tls` feature of this crate provides
+post-quantum (PQ) key exchange by default. The TLS provider is `aws-lc-rs`, which prefers the
+`X25519MLKEM768` hybrid post-quantum key exchange. The `ring` provider — which has no PQ support —
+is no longer pulled in by this crate's default features.
+
+A few notes for downstream consumers:
+
+* If you set `default-features = false` on `oauth2` and re-enable `rustls-tls`, you still get PQ:
+  on `rustls` 0.23.48+ the `aws-lc-rs` provider prefers PQ key exchange regardless of the
+  `prefer-post-quantum` feature (which is now a no-op beyond selecting `aws-lc-rs`).
+* If you instead select `native-tls`, PQ availability depends on the system's OpenSSL (3.5+ is
+  required for PQ) and is **not** available on macOS (which uses the deprecated Secure Transport
+  API). Prefer `rustls-tls` when PQ matters.
+* End-to-end PQ also requires the server you are talking to support a PQ key exchange algorithm.
+  Enabling this crate's `rustls-tls` feature only controls the client side.
+
+See the Rust Foundation's
+[*Rust, Post-Quantum Cryptography, and You*](https://rustfoundation.org/media/rust-post-quantum-cryptography-and-you/)
+post for the broader ecosystem context.
+
 ### Enable the `reqwest-blocking` feature to use the synchronous `reqwest` HTTP client
 
 In 4.0, enabling the (default) `reqwest` feature also enabled `reqwest`'s `blocking` feature.

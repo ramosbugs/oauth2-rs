@@ -25,3 +25,17 @@ Rust releases going back at least 6 months. Changes that break compatibility wit
 older than 6 months will no longer be considered SemVer breaking changes and will not result in a
 new major version number for this crate. MSRV changes will coincide with minor version updates
 and will not happen in patch releases.
+
+## Post-Quantum Cryptography
+
+When the default `rustls-tls` feature is enabled, this crate uses `reqwest` 0.13 with the
+`aws-lc-rs` TLS provider, which prefers the `X25519MLKEM768` hybrid post-quantum key exchange
+(rustls 0.23.48+). PQ key exchange is active by default — no extra feature flags are required,
+including when `default-features = false` is set on this crate and `rustls-tls` is re-enabled.
+
+If you use the `native-tls` feature instead, PQ availability is system-dependent (OpenSSL 3.5+
+on non-macOS platforms; **not available on macOS**). Prefer `rustls-tls` when PQ matters to you.
+
+See the Rust Foundation's
+[*Rust, Post-Quantum Cryptography, and You*](https://rustfoundation.org/media/rust-post-quantum-cryptography-and-you/)
+post for ecosystem-wide guidance.

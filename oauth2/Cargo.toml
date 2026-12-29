@@ -20,7 +20,7 @@ pkce-plain = []
 timing-resistant-secret-traits = []
 
 [dependencies]
-base64 = ">= 0.21, <0.23"
+base64 = { version = "0.23", default-features = false, features = ["std"] }
 thiserror = "1.0"
 http = "1.0"
 rand = "0.10"

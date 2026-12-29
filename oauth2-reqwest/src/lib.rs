@@ -31,6 +31,11 @@
 //! While this approach requires a separate import, it provides maximum flexibility and reduces the
 //! need for future breaking changes to this crate.
 //!
+//! **NOTE:** HTTPS requires a `reqwest` TLS feature such as `rustls` or `native-tls` to be enabled.
+//! Without one, this crate will still compile, but requests to `https://` URLs will fail at runtime.
+//! `reqwest`'s default features enable TLS via `rustls`, but `oauth2-reqwest`'s default features do
+//! not.
+//!
 //! ## Asynchronous Client
 //!
 //! To use the async `reqwest` client, simply wrap the `reqwest` [`Client`](reqwest::Client) with

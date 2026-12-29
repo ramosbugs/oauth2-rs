@@ -1,0 +1,21 @@
+[package]
+name = "oauth2-ureq"
+authors = ["David A. Ramos <ramos@cs.stanford.edu>"]
+version = "0.1.0"
+license = "MIT"
+description = "ureq HTTP client for oauth2"
+repository = "https://github.com/ramosbugs/oauth2-rs"
+edition = "2021"
+readme = "../README.md"
+# ureq 3.x requires at least Rust 1.71.1.
+rust-version = "1.71.1"
+
+[package.metadata.docs.rs]
+all-features = true
+
+[dependencies]
+oauth2 = { path = "../oauth2", version = "6.0.0-alpha.1", default-features = false }
+ureq = { version = "3", default-features = false }
+
+[dev-dependencies]
+anyhow = "1.0"

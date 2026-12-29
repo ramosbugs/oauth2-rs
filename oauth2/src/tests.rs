@@ -313,6 +313,4 @@ fn test_send_sync_impl() {
     is_sync_and_send::<DeviceCodeErrorResponse>();
 
     is_sync_and_send::<HttpClientError<reqwest::Error>>();
-    #[cfg(feature = "ureq")]
-    is_sync_and_send::<HttpClientError<crate::ureq::Error>>();
 }

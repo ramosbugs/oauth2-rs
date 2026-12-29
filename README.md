@@ -12,9 +12,19 @@ For authentication (e.g., single sign-on or social login) purposes, consider usi
 [`openidconnect`](https://github.com/ramosbugs/openidconnect-rs) crate, which is built on top of
 this one.
 
+## HTTP clients
+
+The `oauth2` crate does not bundle an HTTP client. Use one of the following companion crates, or
+provide a [custom client](https://docs.rs/oauth2/latest/oauth2/#http-clients):
+
+| Crate | HTTP client | Synchronous | Asynchronous |
+|---|---|---|---|
+| [`oauth2-reqwest`](https://docs.rs/oauth2-reqwest) | [`reqwest`](https://docs.rs/reqwest) 0.13 | Yes (`blocking` feature) | Yes |
+| [`oauth2-ureq`](https://docs.rs/oauth2-ureq) | [`ureq`](https://docs.rs/ureq) 3.x | Yes | No |
+
 ## Minimum Supported Rust Version (MSRV)
 
-The MSRV for *5.1* and newer releases of this crate is Rust **1.71**.
+The MSRV for *5.1* and newer releases of this crate is Rust **1.71** (**1.71.1** for `oauth2-ureq`).
 
 The MSRV for *5.0.y* releases of this crate is Rust **1.65**.
 

@@ -19,7 +19,9 @@
 //!
 //! # Importing `oauth2`: selecting an HTTP client interface
 //!
-//! This library offers a flexible HTTP client interface with two modes:
+//! This crate does **not** bundle an HTTP client. Instead, it offers a flexible HTTP client
+//! interface that can be used with a companion crate or a custom client (see
+//! [HTTP Clients](#http-clients) below). The interface has two modes:
 //!  * **Synchronous (blocking)**
 //!
 //!    NOTE: Be careful not to use a blocking HTTP client within `async` Rust code, which may panic
@@ -36,29 +38,28 @@
 //! use
 //! [`redirect::Policy::none`](https://docs.rs/reqwest/latest/reqwest/redirect/struct.Policy.html#method.none)
 //! when using [`reqwest`](https://docs.rs/reqwest/latest), or
-//! [`redirects(0)`](ureq::AgentBuilder::redirects) when using [`ureq`].
+//! [`max_redirects(0)`](https://docs.rs/ureq/latest/ureq/config/struct.ConfigBuilder.html#method.max_redirects)
+//! when using [`ureq`](https://docs.rs/ureq/latest).
 //!
 //! ## HTTP Clients
 //!
-//! For the HTTP client modes described above, the following HTTP client implementations can be
-//! used:
+//! HTTP client implementations are provided by separate crates, which must be added to your
+//! `Cargo.toml` alongside `oauth2`. The following options are available:
 //!  * **[`reqwest`](https://docs.rs/reqwest/latest)**
 //!
 //!    Support for `reqwest` (synchronous and asynchronous) is provided by the
 //!    [`oauth2-reqwest`](https://docs.rs/oauth2-reqwest/latest) crate. Please refer to that
 //!    crate's documentation for usage instructions.
 //!
-//! * **[`ureq`]**
+//!  * **[`ureq`](https://docs.rs/ureq/latest)**
 //!
-//!    The `ureq` HTTP client is a simple HTTP client with minimal dependencies. It only supports
-//!    the synchronous HTTP client mode and can be enabled in `Cargo.toml` via the `ureq` feature
-//!    flag.
-//!
-//!    Synchronous client: [`ureq::Agent`]
+//!    Support for `ureq` (synchronous only), a simple HTTP client with minimal dependencies, is
+//!    provided by the [`oauth2-ureq`](https://docs.rs/oauth2-ureq/latest) crate. Please refer to
+//!    that crate's documentation for usage instructions.
 //!
 //!  * **Custom**
 //!
-//!    In addition to the clients above, users may define their own HTTP clients, which must accept
+//!    Instead of using the crates above, users may define their own HTTP clients, which must accept
 //!    an [`HttpRequest`] and return an [`HttpResponse`] or error.
 //!
 //!    Synchronous HTTP clients should implement the [`SyncHttpClient`] trait, which is
@@ -476,11 +477,6 @@ mod token;
 
 mod types;
 
-/// HTTP client backed by the [ureq](https://crates.io/crates/ureq) crate.
-/// Requires "ureq" feature.
-#[cfg(feature = "ureq")]
-mod ureq_client;
-
 pub use crate::client::{Client, EndpointMaybeSet, EndpointNotSet, EndpointSet, EndpointState};
 pub use crate::code::AuthorizationRequest;
 pub use crate::devicecode::{
@@ -515,9 +511,6 @@ use std::error::Error;
 pub use http;
 pub use url;
 
-#[cfg(feature = "ureq")]
-pub use ::ureq;
-
 const CONTENT_TYPE_JSON: &str = "application/json";
 const CONTENT_TYPE_FORMENCODED: &str = "application/x-www-form-urlencoded";
 
@@ -547,17 +540,21 @@ pub enum AuthType {
     BasicAuth,
 }
 
-/// Error type returned by built-in HTTP clients when requests fail.
+/// Error type returned by HTTP clients when requests fail.
+///
+/// This type is shared by HTTP client crates such as
+/// [`oauth2-reqwest`](https://docs.rs/oauth2-reqwest/latest) and
+/// [`oauth2-ureq`](https://docs.rs/oauth2-ureq/latest). Custom HTTP clients may use any error type.
 #[non_exhaustive]
 #[derive(Debug, thiserror::Error)]
 pub enum HttpClientError<RE>
 where
     RE: Error + 'static,
 {
-    /// Error returned by reqwest crate.
+    /// Error returned by the underlying HTTP client crate (not necessarily `reqwest`).
     #[error("client error")]
     Reqwest(#[from] Box<RE>),
-    /// Non-reqwest HTTP error.
+    /// Error constructing an HTTP request or response.
     #[error("HTTP error")]
     Http(#[from] http::Error),
     /// I/O error.

@@ -2,6 +2,9 @@
 
 ## Upgrading from 5.x to 6.x
 
+The `oauth2` crate no longer bundles any HTTP clients. Clients are now provided by separate crates,
+or you can implement the `AsyncHttpClient` and/or `SyncHttpClient` traits for custom clients.
+
 ### Use the `oauth2-reqwest` crate for the `reqwest` HTTP client
 
 The `oauth2` crate no longer depends on `reqwest`. The `reqwest` client is now provided by the
@@ -36,12 +39,43 @@ To continue using `reqwest`:
    let http_client = oauth2_reqwest::ReqwestClient::from(reqwest_client);
    ```
 
+### Use the `oauth2-ureq` crate for the `ureq` HTTP client
+
+The `ureq` feature flag, the `oauth2::ureq` re-export, and the `SyncHttpClient` implementation for
+`ureq::Agent` have been removed from `oauth2`. The `ureq` client is now provided by the separate
+[`oauth2-ureq`](https://docs.rs/oauth2-ureq/latest) crate, which supports `ureq` 3.x (upgraded from
+2.x).
+
+To continue using `ureq`:
+1. Remove the `ureq` feature flag from your `oauth2` dependency, and add `oauth2-ureq` and `ureq` to
+   your `Cargo.toml`:
+   ```toml
+   oauth2 = "6.0.0-alpha.1"
+   oauth2-ureq = "0.1"
+   # Select a TLS backend via ureq's own feature flags. The default features include rustls.
+   ureq = "3"
+   ```
+2. Replace `oauth2::ureq` with `ureq`, and wrap the agent in `UreqClient`. Note that `ureq` 3.x
+   replaces `AgentBuilder::redirects` with `max_redirects`:
+   ```rust
+   let ureq_agent = ureq::Agent::config_builder()
+       // Following redirects opens the client up to SSRF vulnerabilities.
+       .max_redirects(0)
+       .build()
+       .new_agent();
+   let http_client = oauth2_ureq::UreqClient::from(ureq_agent);
+   ```
+
+Error responses from the server (e.g., `invalid_grant`) are now returned as
+`RequestTokenError::ServerResponse`. Previously, the `ureq` client returned all 4xx and 5xx responses
+as `RequestTokenError::Request`, without parsing the response body.
+
 ### Replace the `curl` HTTP client
 
 Support for the `curl` HTTP client has been removed, including the `curl` feature flag,
 `oauth2::CurlHttpClient`, and the `oauth2::curl` re-export. Synchronous alternatives include
-`oauth2_reqwest::ReqwestBlockingClient` (see above) and `ureq::Agent` (when the `ureq` feature is
-enabled). To continue using `curl`, implement the `SyncHttpClient` trait for a custom client.
+`oauth2_reqwest::ReqwestBlockingClient` and `oauth2_ureq::UreqClient` (see above). To continue using
+`curl`, implement the `SyncHttpClient` trait for a custom client.
 
 ## Upgrading from 4.x to 5.x
 
@@ -182,7 +216,7 @@ traits, respectively, rather than a function type.
 vulnerabilities, be sure to configure the HTTP client **not to follow redirects**. For example, use
 > [`redirect::Policy::none`](https://docs.rs/reqwest/latest/reqwest/redirect/struct.Policy.html#method.none)
 > when using `reqwest`, or
-> [`redirects(0)`](https://docs.rs/ureq/latest/ureq/struct.AgentBuilder.html#method.redirects)
+> [`redirects(0)`](https://docs.rs/ureq/2/ureq/struct.AgentBuilder.html#method.redirects)
 > when using `ureq`.
 
 The `AsyncHttpClient` trait is implemented for the following types:

@@ -64,8 +64,6 @@ jobs:
           cargo ${CARGO_LOCKED} test --doc --all-features
       - name: Test with all features enabled
         run: cargo ${CARGO_LOCKED} test --all-features
-      - name: Test with curl
-        run: cargo ${CARGO_LOCKED} test --tests --features curl
 
       - name: Check fmt
         if: ${{ matrix.rust_os.rust == '1.71.0' }}

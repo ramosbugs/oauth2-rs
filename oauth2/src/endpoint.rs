@@ -114,7 +114,7 @@ pub(crate) fn endpoint_request<'a>(
         (AuthType::BasicAuth, Some(secret)) => {
             // Section 2.3.1 of RFC 6749 requires separately url-encoding the id and secret
             // before using them as HTTP Basic auth username and password. Note that this is
-            // not standard for ordinary Basic auth, so curl won't do it for us.
+            // not standard for ordinary Basic auth, so HTTP clients won't do it for us.
             let urlencoded_id: String =
                 form_urlencoded::byte_serialize(client_id.as_bytes()).collect();
             let urlencoded_secret: String =

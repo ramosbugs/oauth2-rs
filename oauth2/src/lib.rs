@@ -48,13 +48,6 @@
 //!    [`oauth2-reqwest`](https://docs.rs/oauth2-reqwest/latest) crate. Please refer to that
 //!    crate's documentation for usage instructions.
 //!
-//!  * **[`curl`]**
-//!
-//!    The `curl` HTTP client only supports the synchronous HTTP client mode and can be enabled in
-//!    `Cargo.toml` via the `curl` feature flag.
-//!
-//!    Synchronous client: [`oauth2::CurlHttpClient`](CurlHttpClient)
-//!
 //! * **[`ureq`]**
 //!
 //!    The `ureq` HTTP client is a simple HTTP client with minimal dependencies. It only supports
@@ -459,14 +452,6 @@ mod client;
 
 mod code;
 
-/// HTTP client backed by the [curl](https://crates.io/crates/curl) crate.
-/// Requires "curl" feature.
-#[cfg(all(feature = "curl", not(target_arch = "wasm32")))]
-mod curl_client;
-
-#[cfg(all(feature = "curl", target_arch = "wasm32"))]
-compile_error!("wasm32 is not supported with the `curl` feature. Use the `oauth2-reqwest` crate or a custom backend for wasm32 support");
-
 /// Device Authorization Flow OAuth2 implementation
 /// ([RFC 8628](https://tools.ietf.org/html/rfc8628)).
 mod devicecode;
@@ -498,8 +483,6 @@ mod ureq_client;
 
 pub use crate::client::{Client, EndpointMaybeSet, EndpointNotSet, EndpointSet, EndpointState};
 pub use crate::code::AuthorizationRequest;
-#[cfg(all(feature = "curl", not(target_arch = "wasm32")))]
-pub use crate::curl_client::CurlHttpClient;
 pub use crate::devicecode::{
     DeviceAccessTokenRequest, DeviceAuthorizationRequest, DeviceAuthorizationResponse,
     DeviceCodeErrorResponse, DeviceCodeErrorResponseType, EmptyExtraDeviceAuthorizationFields,
@@ -531,9 +514,6 @@ use std::error::Error;
 /// Public re-exports of types used for HTTP client interfaces.
 pub use http;
 pub use url;
-
-#[cfg(all(feature = "curl", not(target_arch = "wasm32")))]
-pub use ::curl;
 
 #[cfg(feature = "ureq")]
 pub use ::ureq;

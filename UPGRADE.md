@@ -36,6 +36,13 @@ To continue using `reqwest`:
    let http_client = oauth2_reqwest::ReqwestClient::from(reqwest_client);
    ```
 
+### Replace the `curl` HTTP client
+
+Support for the `curl` HTTP client has been removed, including the `curl` feature flag,
+`oauth2::CurlHttpClient`, and the `oauth2::curl` re-export. Synchronous alternatives include
+`oauth2_reqwest::ReqwestBlockingClient` (see above) and `ureq::Agent` (when the `ureq` feature is
+enabled). To continue using `curl`, implement the `SyncHttpClient` trait for a custom client.
+
 ## Upgrading from 4.x to 5.x
 
 The 5.0 release includes breaking changes to address several long-standing API issues, along with

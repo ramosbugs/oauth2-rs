@@ -64,9 +64,8 @@ jobs:
           cargo ${CARGO_LOCKED} test --doc --all-features
       - name: Test with all features enabled
         run: cargo ${CARGO_LOCKED} test --all-features
-      # Curl without reqwest (examples will not build)
-      - name: Test with curl (w/o reqwest)
-        run: cargo ${CARGO_LOCKED} test --tests --features curl --no-default-features
+      - name: Test with curl
+        run: cargo ${CARGO_LOCKED} test --tests --features curl
 
       - name: Check fmt
         if: ${{ matrix.rust_os.rust == '1.71.0' }}

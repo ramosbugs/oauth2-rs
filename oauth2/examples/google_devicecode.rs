@@ -14,11 +14,11 @@
 //!
 
 use oauth2::basic::BasicClient;
-use oauth2::reqwest;
 use oauth2::{
     AuthType, AuthUrl, ClientId, ClientSecret, DeviceAuthorizationResponse, DeviceAuthorizationUrl,
     ExtraDeviceAuthorizationFields, Scope, TokenUrl,
 };
+use oauth2_reqwest::ReqwestBlockingClient;
 use serde::{Deserialize, Serialize};
 
 use std::collections::HashMap;
@@ -57,11 +57,12 @@ fn main() {
         .set_device_authorization_url(device_auth_url)
         .set_auth_type(AuthType::RequestBody);
 
-    let http_client = reqwest::blocking::ClientBuilder::new()
+    let reqwest_client = reqwest::blocking::ClientBuilder::new()
         // Following redirects opens the client up to SSRF vulnerabilities.
         .redirect(reqwest::redirect::Policy::none())
         .build()
         .expect("Client should build");
+    let http_client = ReqwestBlockingClient::from(reqwest_client);
 
     // Request the set of codes from the Device Authorization endpoint.
     let details: StoringDeviceAuthorizationResponse = device_client

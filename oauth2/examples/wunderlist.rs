@@ -18,13 +18,13 @@ use oauth2::basic::{
     BasicErrorResponse, BasicRevocationErrorResponse, BasicTokenIntrospectionResponse,
     BasicTokenType,
 };
-use oauth2::reqwest;
 use oauth2::StandardRevocableToken;
 use oauth2::{
     AccessToken, AuthUrl, AuthorizationCode, Client, ClientId, ClientSecret, CsrfToken,
     EmptyExtraTokenFields, EndpointNotSet, ExtraTokenFields, RedirectUrl, RefreshToken, Scope,
     TokenResponse, TokenUrl,
 };
+use oauth2_reqwest::ReqwestBlockingClient;
 use serde::{Deserialize, Serialize};
 use url::Url;
 
@@ -154,11 +154,12 @@ fn main() {
             RedirectUrl::new("http://localhost:8080".to_string()).expect("Invalid redirect URL"),
         );
 
-    let http_client = reqwest::blocking::ClientBuilder::new()
+    let reqwest_client = reqwest::blocking::ClientBuilder::new()
         // Following redirects opens the client up to SSRF vulnerabilities.
         .redirect(reqwest::redirect::Policy::none())
         .build()
         .expect("Client should build");
+    let http_client = ReqwestBlockingClient::from(reqwest_client);
 
     // Generate the authorization URL to which we'll redirect the user.
     let (authorize_url, csrf_state) = client.authorize_url(CsrfToken::new_random).url();

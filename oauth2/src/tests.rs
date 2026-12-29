@@ -314,8 +314,7 @@ fn test_send_sync_impl() {
 
     #[cfg(feature = "curl")]
     is_sync_and_send::<HttpClientError<crate::curl::Error>>();
-    #[cfg(any(feature = "reqwest", feature = "reqwest-blocking"))]
-    is_sync_and_send::<HttpClientError<crate::reqwest::Error>>();
+    is_sync_and_send::<HttpClientError<reqwest::Error>>();
     #[cfg(feature = "ureq")]
     is_sync_and_send::<HttpClientError<crate::ureq::Error>>();
 }

@@ -19,6 +19,7 @@ use oauth2::{
     basic::BasicClient, AuthType, AuthUrl, ClientId, ClientSecret, HttpRequest, HttpResponse,
     ResourceOwnerPassword, ResourceOwnerUsername, SyncHttpClient, TokenUrl,
 };
+use oauth2_reqwest::ReqwestBlockingClient;
 use sha2::Sha256;
 use url::Url;
 
@@ -77,23 +78,25 @@ fn main() -> Result<(), anyhow::Error> {
 struct SigningHttpClient {
     client_id: ClientId,
     client_secret: ClientSecret,
-    inner: reqwest::blocking::Client,
+    inner: ReqwestBlockingClient,
 }
 
 impl SigningHttpClient {
     fn new(client_id: ClientId, client_secret: ClientSecret) -> Self {
+        let reqwest_client = reqwest::blocking::ClientBuilder::new()
+            // Following redirects opens the client up to SSRF vulnerabilities.
+            .redirect(reqwest::redirect::Policy::none())
+            .build()
+            .expect("Client should build");
+
         Self {
             client_id,
             client_secret,
-            inner: reqwest::blocking::ClientBuilder::new()
-                // Following redirects opens the client up to SSRF vulnerabilities.
-                .redirect(reqwest::redirect::Policy::none())
-                .build()
-                .expect("Client should build"),
+            inner: ReqwestBlockingClient::from(reqwest_client),
         }
     }
 
-    /// Signs the request before calling `oauth2::reqwest::http_client`.
+    /// Signs the request before passing it to the inner [`ReqwestBlockingClient`].
     fn execute(&self, mut request: HttpRequest) -> Result<HttpResponse, impl std::error::Error> {
         let signed_url = self.sign_url(
             Url::parse(&request.uri().to_string()).expect("http::Uri should be a valid url::Url"),

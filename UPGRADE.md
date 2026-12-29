@@ -1,5 +1,41 @@
 # Upgrade Guide
 
+## Upgrading from 5.x to 6.x
+
+### Use the `oauth2-reqwest` crate for the `reqwest` HTTP client
+
+The `oauth2` crate no longer depends on `reqwest`. The `reqwest` client is now provided by the
+separate [`oauth2-reqwest`](https://docs.rs/oauth2-reqwest/latest) crate, which supports `reqwest`
+0.13. This allows new `reqwest` versions to be supported without breaking changes to `oauth2`.
+
+The following have been removed from `oauth2`:
+* The `reqwest`, `reqwest-blocking`, `rustls-tls`, and `native-tls` feature flags. There are no
+  longer any default features.
+* The `oauth2::reqwest` re-export.
+* The `AsyncHttpClient` and `SyncHttpClient` implementations for `reqwest::Client` and
+  `reqwest::blocking::Client`, respectively.
+
+To continue using `reqwest`:
+1. Remove the feature flags above from your `oauth2` dependency, and add `oauth2-reqwest` and
+   `reqwest` to your `Cargo.toml`:
+   ```toml
+   oauth2 = "6.0.0-alpha.1"
+   # The `blocking` feature is only needed for the synchronous client.
+   oauth2-reqwest = { version = "0.1", features = ["blocking"] }
+   # Select a TLS backend via reqwest's own feature flags. The default features include rustls.
+   reqwest = "0.13"
+   ```
+2. Replace `oauth2::reqwest` with `reqwest`, and wrap the client in `ReqwestClient` (asynchronous) or
+   `ReqwestBlockingClient` (synchronous):
+   ```rust
+   let reqwest_client = reqwest::ClientBuilder::new()
+       // Following redirects opens the client up to SSRF vulnerabilities.
+       .redirect(reqwest::redirect::Policy::none())
+       .build()
+       .expect("Client should build");
+   let http_client = oauth2_reqwest::ReqwestClient::from(reqwest_client);
+   ```
+
 ## Upgrading from 4.x to 5.x
 
 The 5.0 release includes breaking changes to address several long-standing API issues, along with

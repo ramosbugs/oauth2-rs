@@ -3,18 +3,16 @@
 //!
 //! # Motivation
 //!
-//! The `reqwest` client [bundled](https://docs.rs/oauth2/latest/oauth2/#http-clients) with `oauth2`
-//! supports `reqwest` version 0.12. This separate crate supports `reqwest` version 0.13 and is
-//! intended to support future versions of `reqwest` without needing a new SemVer major version
-//! number for `oauth2` (which would otherwise be required due to breaking changes to that crate's
-//! public API).
+//! This crate implements the [`oauth2`] HTTP client traits for `reqwest`. It is separate from
+//! `oauth2` so that new versions of `reqwest` can be supported without needing a new SemVer major
+//! version number for `oauth2` (which would otherwise be required due to breaking changes to that
+//! crate's public API).
 //!
 //! # Usage
 //!
 //! To get started, add the following dependencies to your crate's `Cargo.toml`:
 //! ```toml
-//! # Disables oauth2's default reqwest 0.12 client.
-//! oauth2 = { version = "5", default-features = false }
+//! oauth2 = "6.0.0-alpha.1"
 //!
 //! # Imports reqwest without any feature flags enabled.
 #![doc = concat!("oauth2-reqwest = \"", env!("CARGO_PKG_VERSION"), "\"")]

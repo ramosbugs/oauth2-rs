@@ -2,6 +2,7 @@ use oauth2::basic::BasicClient;
 use oauth2::{
     AuthUrl, ClientId, DeviceAuthorizationUrl, Scope, StandardDeviceAuthorizationResponse, TokenUrl,
 };
+use oauth2_reqwest::ReqwestClient;
 
 use std::error::Error;
 
@@ -18,11 +19,12 @@ async fn main() -> Result<(), Box<dyn Error>> {
             "https://login.microsoftonline.com/common/oauth2/v2.0/devicecode".to_string(),
         )?);
 
-    let http_client = reqwest::ClientBuilder::new()
+    let reqwest_client = reqwest::ClientBuilder::new()
         // Following redirects opens the client up to SSRF vulnerabilities.
         .redirect(reqwest::redirect::Policy::none())
         .build()
         .expect("Client should build");
+    let http_client = ReqwestClient::from(reqwest_client);
 
     let details: StandardDeviceAuthorizationResponse = client
         .exchange_device_code()

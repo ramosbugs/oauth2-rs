@@ -13,12 +13,12 @@
 //! ...and follow the instructions.
 //!
 
-use oauth2::reqwest;
 use oauth2::{basic::BasicClient, StandardRevocableToken, TokenResponse};
 use oauth2::{
     AuthUrl, AuthorizationCode, ClientId, ClientSecret, CsrfToken, PkceCodeChallenge, RedirectUrl,
     RevocationUrl, Scope, TokenUrl,
 };
+use oauth2_reqwest::ReqwestBlockingClient;
 use url::Url;
 
 use std::env;
@@ -54,11 +54,12 @@ fn main() {
                 .expect("Invalid revocation endpoint URL"),
         );
 
-    let http_client = reqwest::blocking::ClientBuilder::new()
+    let reqwest_client = reqwest::blocking::ClientBuilder::new()
         // Following redirects opens the client up to SSRF vulnerabilities.
         .redirect(reqwest::redirect::Policy::none())
         .build()
         .expect("Client should build");
+    let http_client = ReqwestBlockingClient::from(reqwest_client);
 
     // Google supports Proof Key for Code Exchange (PKCE - https://oauth.net/2/pkce/).
     // Create a PKCE code verifier and SHA-256 encode it as a code challenge.

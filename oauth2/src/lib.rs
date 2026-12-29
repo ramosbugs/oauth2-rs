@@ -33,27 +33,18 @@
 //! To prevent
 //! [SSRF](https://cheatsheetseries.owasp.org/cheatsheets/Server_Side_Request_Forgery_Prevention_Cheat_Sheet.html)
 //! vulnerabilities, be sure to configure the HTTP client **not to follow redirects**. For example,
-//! use [`redirect::Policy::none`](reqwest::redirect::Policy::none) when using
-//! [`reqwest`], or [`redirects(0)`](ureq::AgentBuilder::redirects) when using [`ureq`].
+//! use
+//! [`redirect::Policy::none`](https://docs.rs/reqwest/latest/reqwest/redirect/struct.Policy.html#method.none)
+//! when using [`reqwest`](https://docs.rs/reqwest/latest), or
+//! [`redirects(0)`](ureq::AgentBuilder::redirects) when using [`ureq`].
 //!
 //! ## HTTP Clients
 //!
 //! For the HTTP client modes described above, the following HTTP client implementations can be
 //! used:
-//!  * **[`reqwest`] 0.12**
+//!  * **[`reqwest`](https://docs.rs/reqwest/latest)**
 //!
-//!    The `reqwest` HTTP client supports both the synchronous and asynchronous modes and is enabled
-//!    by default.
-//!
-//!    Synchronous client: [`reqwest::blocking::Client`] (requires the
-//!    `reqwest-blocking` feature flag)
-//!
-//!    Asynchronous client: [`reqwest::Client`] (requires either the
-//!    `reqwest` or `reqwest-blocking` feature flags)
-//!
-//!  * **[`reqwest`] 0.13**
-//!
-//!    Support for `reqwest` 0.13 is provided by the
+//!    Support for `reqwest` (synchronous and asynchronous) is provided by the
 //!    [`oauth2-reqwest`](https://docs.rs/oauth2-reqwest/latest) crate. Please refer to that
 //!    crate's documentation for usage instructions.
 //!
@@ -75,13 +66,7 @@
 //!  * **Custom**
 //!
 //!    In addition to the clients above, users may define their own HTTP clients, which must accept
-//!    an [`HttpRequest`] and return an [`HttpResponse`] or error. Users writing their own clients
-//!    may wish to disable the default `reqwest` dependency by specifying
-//!    `default-features = false` in `Cargo.toml` (replacing `...` with the desired version of this
-//!    crate):
-//!    ```toml
-//!    oauth2 = { version = "...", default-features = false }
-//!    ```
+//!    an [`HttpRequest`] and return an [`HttpResponse`] or error.
 //!
 //!    Synchronous HTTP clients should implement the [`SyncHttpClient`] trait, which is
 //!    automatically implemented for any function/closure that implements:
@@ -123,7 +108,8 @@
 //!
 //! ## Example: Synchronous (blocking) API
 //!
-//! This example works with `oauth2`'s default feature flags, which include `reqwest`.
+//! This example uses the [`oauth2-reqwest`](https://docs.rs/oauth2-reqwest/latest) crate with its
+//! `blocking` feature flag enabled.
 //!
 //! ```rust,no_run
 //! use oauth2::{
@@ -139,11 +125,9 @@
 //!     TokenUrl
 //! };
 //! use oauth2::basic::BasicClient;
-//! # #[cfg(feature = "reqwest-blocking")]
-//! use oauth2::reqwest;
+//! use oauth2_reqwest::ReqwestBlockingClient;
 //! use url::Url;
 //!
-//! # #[cfg(feature = "reqwest-blocking")]
 //! # fn err_wrapper() -> Result<(), anyhow::Error> {
 //! // Create an OAuth2 client by specifying the client ID, client secret, authorization URL and
 //! // token URL.
@@ -175,11 +159,12 @@
 //! // authorization code. For security reasons, your code should verify that the `state`
 //! // parameter returned by the server matches `csrf_token`.
 //!
-//! let http_client = reqwest::blocking::ClientBuilder::new()
+//! let reqwest_client = reqwest::blocking::ClientBuilder::new()
 //!     // Following redirects opens the client up to SSRF vulnerabilities.
 //!     .redirect(reqwest::redirect::Policy::none())
 //!     .build()
 //!     .expect("Client should build");
+//! let http_client = ReqwestBlockingClient::from(reqwest_client);
 //!
 //! // Now you can trade it for an access token.
 //! let token_result =
@@ -196,7 +181,8 @@
 //!
 //! ## Example: Asynchronous API
 //!
-//! The example below uses async/await:
+//! The example below uses async/await with the
+//! [`oauth2-reqwest`](https://docs.rs/oauth2-reqwest/latest) crate:
 //!
 //! ```rust,no_run
 //! use oauth2::{
@@ -212,11 +198,9 @@
 //!     TokenUrl
 //! };
 //! use oauth2::basic::BasicClient;
-//! # #[cfg(feature = "reqwest")]
-//! use oauth2::reqwest;
+//! use oauth2_reqwest::ReqwestClient;
 //! use url::Url;
 //!
-//! # #[cfg(feature = "reqwest")]
 //! # async fn err_wrapper() -> Result<(), anyhow::Error> {
 //! // Create an OAuth2 client by specifying the client ID, client secret, authorization URL and
 //! // token URL.
@@ -248,11 +232,12 @@
 //! // authorization code. For security reasons, your code should verify that the `state`
 //! // parameter returned by the server matches `csrf_token`.
 //!
-//! let http_client = reqwest::ClientBuilder::new()
+//! let reqwest_client = reqwest::ClientBuilder::new()
 //!     // Following redirects opens the client up to SSRF vulnerabilities.
 //!     .redirect(reqwest::redirect::Policy::none())
 //!     .build()
 //!     .expect("Client should build");
+//! let http_client = ReqwestClient::from(reqwest_client);
 //!
 //! // Now you can trade it for an access token.
 //! let token_result = client
@@ -327,22 +312,21 @@
 //!     TokenUrl
 //! };
 //! use oauth2::basic::BasicClient;
-//! # #[cfg(feature = "reqwest-blocking")]
-//! use oauth2::reqwest;
+//! use oauth2_reqwest::ReqwestBlockingClient;
 //! use url::Url;
 //!
-//! # #[cfg(feature = "reqwest-blocking")]
 //! # fn err_wrapper() -> Result<(), anyhow::Error> {
 //! let client = BasicClient::new(ClientId::new("client_id".to_string()))
 //!     .set_client_secret(ClientSecret::new("client_secret".to_string()))
 //!     .set_auth_uri(AuthUrl::new("http://authorize".to_string())?)
 //!     .set_token_uri(TokenUrl::new("http://token".to_string())?);
 //!
-//! let http_client = reqwest::blocking::ClientBuilder::new()
+//! let reqwest_client = reqwest::blocking::ClientBuilder::new()
 //!     // Following redirects opens the client up to SSRF vulnerabilities.
 //!     .redirect(reqwest::redirect::Policy::none())
 //!     .build()
 //!     .expect("Client should build");
+//! let http_client = ReqwestBlockingClient::from(reqwest_client);
 //!
 //! let token_result =
 //!     client
@@ -373,22 +357,21 @@
 //!     TokenUrl
 //! };
 //! use oauth2::basic::BasicClient;
-//! # #[cfg(feature = "reqwest-blocking")]
-//! use oauth2::reqwest;
+//! use oauth2_reqwest::ReqwestBlockingClient;
 //! use url::Url;
 //!
-//! # #[cfg(feature = "reqwest-blocking")]
 //! # fn err_wrapper() -> Result<(), anyhow::Error> {
 //! let client = BasicClient::new(ClientId::new("client_id".to_string()))
 //!     .set_client_secret(ClientSecret::new("client_secret".to_string()))
 //!     .set_auth_uri(AuthUrl::new("http://authorize".to_string())?)
 //!     .set_token_uri(TokenUrl::new("http://token".to_string())?);
 //!
-//! let http_client = reqwest::blocking::ClientBuilder::new()
+//! let reqwest_client = reqwest::blocking::ClientBuilder::new()
 //!     // Following redirects opens the client up to SSRF vulnerabilities.
 //!     .redirect(reqwest::redirect::Policy::none())
 //!     .build()
 //!     .expect("Client should build");
+//! let http_client = ReqwestBlockingClient::from(reqwest_client);
 //!
 //! let token_result = client
 //!     .exchange_client_credentials()
@@ -420,11 +403,9 @@
 //!     TokenUrl
 //! };
 //! use oauth2::basic::BasicClient;
-//! # #[cfg(feature = "reqwest-blocking")]
-//! use oauth2::reqwest;
+//! use oauth2_reqwest::ReqwestBlockingClient;
 //! use url::Url;
 //!
-//! # #[cfg(feature = "reqwest-blocking")]
 //! # fn err_wrapper() -> Result<(), anyhow::Error> {
 //! let device_auth_url = DeviceAuthorizationUrl::new("http://deviceauth".to_string())?;
 //! let client = BasicClient::new(ClientId::new("client_id".to_string()))
@@ -433,11 +414,12 @@
 //!     .set_token_uri(TokenUrl::new("http://token".to_string())?)
 //!     .set_device_authorization_url(device_auth_url);
 //!
-//! let http_client = reqwest::blocking::ClientBuilder::new()
+//! let reqwest_client = reqwest::blocking::ClientBuilder::new()
 //!     // Following redirects opens the client up to SSRF vulnerabilities.
 //!     .redirect(reqwest::redirect::Policy::none())
 //!     .build()
 //!     .expect("Client should build");
+//! let http_client = ReqwestBlockingClient::from(reqwest_client);
 //!
 //! let details: StandardDeviceAuthorizationResponse = client
 //!     .exchange_device_code()
@@ -483,7 +465,7 @@ mod code;
 mod curl_client;
 
 #[cfg(all(feature = "curl", target_arch = "wasm32"))]
-compile_error!("wasm32 is not supported with the `curl` feature. Use the `reqwest` backend or a custom backend for wasm32 support");
+compile_error!("wasm32 is not supported with the `curl` feature. Use the `oauth2-reqwest` crate or a custom backend for wasm32 support");
 
 /// Device Authorization Flow OAuth2 implementation
 /// ([RFC 8628](https://tools.ietf.org/html/rfc8628)).
@@ -497,11 +479,6 @@ mod error;
 pub mod helpers;
 
 mod introspection;
-
-/// HTTP client backed by the [reqwest](https://crates.io/crates/reqwest) crate.
-/// Requires "reqwest" feature.
-#[cfg(any(feature = "reqwest", feature = "reqwest-blocking"))]
-mod reqwest_client;
 
 /// OAuth 2.0 Token Revocation implementation
 /// ([RFC 7009](https://tools.ietf.org/html/rfc7009)).
@@ -557,9 +534,6 @@ pub use url;
 
 #[cfg(all(feature = "curl", not(target_arch = "wasm32")))]
 pub use ::curl;
-
-#[cfg(any(feature = "reqwest", feature = "reqwest-blocking"))]
-pub use ::reqwest;
 
 #[cfg(feature = "ureq")]
 pub use ::ureq;

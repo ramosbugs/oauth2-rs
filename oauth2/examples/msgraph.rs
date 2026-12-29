@@ -21,11 +21,11 @@
 //!
 
 use oauth2::basic::BasicClient;
-use oauth2::reqwest;
 use oauth2::{
     AuthType, AuthUrl, AuthorizationCode, ClientId, ClientSecret, CsrfToken, PkceCodeChallenge,
     RedirectUrl, Scope, TokenUrl,
 };
+use oauth2_reqwest::ReqwestBlockingClient;
 use url::Url;
 
 use std::env;
@@ -62,11 +62,12 @@ fn main() {
                 .expect("Invalid redirect URL"),
         );
 
-    let http_client = reqwest::blocking::ClientBuilder::new()
+    let reqwest_client = reqwest::blocking::ClientBuilder::new()
         // Following redirects opens the client up to SSRF vulnerabilities.
         .redirect(reqwest::redirect::Policy::none())
         .build()
         .expect("Client should build");
+    let http_client = ReqwestBlockingClient::from(reqwest_client);
 
     // Microsoft Graph supports Proof Key for Code Exchange (PKCE - https://oauth.net/2/pkce/).
     // Create a PKCE code verifier and SHA-256 encode it as a code challenge.

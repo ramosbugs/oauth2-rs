@@ -1,7 +1,7 @@
 use oauth2::basic::BasicClient;
-use oauth2::reqwest;
 use oauth2::StandardDeviceAuthorizationResponse;
 use oauth2::{AuthUrl, ClientId, DeviceAuthorizationUrl, Scope, TokenUrl};
+use oauth2_reqwest::ReqwestClient;
 
 use std::error::Error;
 
@@ -25,11 +25,12 @@ async fn main() -> Result<(), Box<dyn Error>> {
             TENANT_ID
         ))?);
 
-    let http_client = reqwest::ClientBuilder::new()
+    let reqwest_client = reqwest::ClientBuilder::new()
         // Following redirects opens the client up to SSRF vulnerabilities.
         .redirect(reqwest::redirect::Policy::none())
         .build()
         .expect("Client should build");
+    let http_client = ReqwestClient::from(reqwest_client);
 
     let details: StandardDeviceAuthorizationResponse = client
         .exchange_device_code()

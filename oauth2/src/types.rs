@@ -362,10 +362,101 @@ new_url_type![
     /// URL of the authorization server's token endpoint.
     TokenUrl
 ];
-new_url_type![
-    /// URL of the client's redirection endpoint.
-    RedirectUrl
-];
+/// URL of the client's redirection endpoint.
+///
+/// Per [RFC 6749 §3.1.2](https://datatracker.ietf.org/doc/html/rfc6749#section-3.1.2),
+/// redirection endpoint URIs MUST NOT include a fragment component.
+#[derive(Clone)]
+pub struct RedirectUrl(Url, String);
+impl RedirectUrl {
+    /// Create a new `RedirectUrl` from a `String` to wrap a URL, rejecting URI fragments per RFC 6749 §3.1.2.
+    pub fn new(url: String) -> Result<Self, ::url::ParseError> {
+        let parsed = Url::parse(&url)?;
+        if parsed.fragment().is_some() {
+            return Err(::url::ParseError::InvalidDomainCharacter);
+        }
+        Ok(RedirectUrl(parsed, url))
+    }
+    /// Create a new `RedirectUrl` from a `Url` to wrap a URL.
+    pub fn from_url(url: Url) -> Self {
+        let s = url.to_string();
+        Self(url, s)
+    }
+    /// Return this `RedirectUrl` as a parsed `Url`.
+    pub fn url(&self) -> &Url {
+        &self.0
+    }
+}
+impl Deref for RedirectUrl {
+    type Target = String;
+    fn deref(&self) -> &String {
+        &self.1
+    }
+}
+impl ::std::fmt::Display for RedirectUrl {
+    fn fmt(&self, f: &mut ::std::fmt::Formatter) -> Result<(), ::std::fmt::Error> {
+        write!(f, "{}", self.1)
+    }
+}
+impl ::std::fmt::Debug for RedirectUrl {
+    fn fmt(&self, f: &mut ::std::fmt::Formatter) -> Result<(), ::std::fmt::Error> {
+        let mut debug_trait_builder = f.debug_tuple("RedirectUrl");
+        debug_trait_builder.field(&self.1);
+        debug_trait_builder.finish()
+    }
+}
+impl<'de> ::serde::Deserialize<'de> for RedirectUrl {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: ::serde::de::Deserializer<'de>,
+    {
+        struct UrlVisitor;
+        impl<'de> ::serde::de::Visitor<'de> for UrlVisitor {
+            type Value = RedirectUrl;
+
+            fn expecting(&self, formatter: &mut ::std::fmt::Formatter) -> ::std::fmt::Result {
+                formatter.write_str("RedirectUrl")
+            }
+
+            fn visit_str<E>(self, v: &str) -> Result<Self::Value, E>
+            where
+                E: ::serde::de::Error,
+            {
+                RedirectUrl::new(v.to_string()).map_err(E::custom)
+            }
+        }
+        deserializer.deserialize_str(UrlVisitor {})
+    }
+}
+impl ::serde::Serialize for RedirectUrl {
+    fn serialize<SE>(&self, serializer: SE) -> Result<SE::Ok, SE::Error>
+    where
+        SE: ::serde::Serializer,
+    {
+        serializer.serialize_str(&self.1)
+    }
+}
+impl ::std::hash::Hash for RedirectUrl {
+    fn hash<H: ::std::hash::Hasher>(&self, state: &mut H) {
+        ::std::hash::Hash::hash(&(self.1), state);
+    }
+}
+impl Ord for RedirectUrl {
+    fn cmp(&self, other: &RedirectUrl) -> ::std::cmp::Ordering {
+        self.1.cmp(&other.1)
+    }
+}
+impl PartialOrd for RedirectUrl {
+    fn partial_cmp(&self, other: &RedirectUrl) -> Option<::std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
+impl PartialEq for RedirectUrl {
+    fn eq(&self, other: &RedirectUrl) -> bool {
+        self.1 == other.1
+    }
+}
+impl Eq for RedirectUrl {}
 new_url_type![
     /// URL of the client's [RFC 7662 OAuth 2.0 Token Introspection](https://tools.ietf.org/html/rfc7662) endpoint.
     IntrospectionUrl
@@ -484,9 +575,12 @@ impl PkceCodeChallenge {
     /// This method panics if the supplied PKCE code verifier is not of a suitable length
     /// to comply with [RFC 7636](https://tools.ietf.org/html/rfc7636).
     pub fn from_code_verifier_sha256(code_verifier: &PkceCodeVerifier) -> Self {
-        // The RFC specifies that the code verifier must have "a minimum length of 43
-        // characters and a maximum length of 128 characters".
+        // RFC 7636 §4.1: length 43..=128 and strictly unreserved [A-Za-z0-9-._~].
         assert!(code_verifier.secret().len() >= 43 && code_verifier.secret().len() <= 128);
+        assert!(code_verifier
+            .secret()
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.' | b'_' | b'~')));
 
         let digest = Sha256::digest(code_verifier.secret().as_bytes());
         let code_challenge = BASE64_URL_SAFE_NO_PAD.encode(digest);
@@ -522,9 +616,12 @@ impl PkceCodeChallenge {
     /// to comply with [RFC 7636](https://tools.ietf.org/html/rfc7636).
     #[cfg(feature = "pkce-plain")]
     pub fn from_code_verifier_plain(code_verifier: &PkceCodeVerifier) -> Self {
-        // The RFC specifies that the code verifier must have "a minimum length of 43
-        // characters and a maximum length of 128 characters".
+        // RFC 7636 §4.1: length 43..=128 and strictly unreserved [A-Za-z0-9-._~].
         assert!(code_verifier.secret().len() >= 43 && code_verifier.secret().len() <= 128);
+        assert!(code_verifier
+            .secret()
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.' | b'_' | b'~')));
 
         let code_challenge = code_verifier.secret().clone();
 
@@ -614,7 +711,7 @@ new_secret_type![
 
 #[cfg(test)]
 mod tests {
-    use crate::{ClientSecret, CsrfToken, PkceCodeChallenge, PkceCodeVerifier};
+    use crate::{ClientSecret, CsrfToken, PkceCodeChallenge, PkceCodeVerifier, RedirectUrl};
 
     #[test]
     fn test_secret_conversion() {
@@ -661,5 +758,19 @@ mod tests {
             PkceCodeChallenge::from_code_verifier_sha256(&code_verifier).as_str(),
             "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM",
         );
+    }
+
+    #[test]
+    fn test_redirect_url_rejects_fragment() {
+        assert!(RedirectUrl::new("https://example.com/cb#frag".to_string()).is_err());
+        assert!(RedirectUrl::new("https://example.com/cb#".to_string()).is_err());
+        assert!(RedirectUrl::new("https://example.com/cb?a=1".to_string()).is_ok());
+    }
+
+    #[test]
+    #[should_panic]
+    fn test_code_verifier_illegal_chars() {
+        let bad = PkceCodeVerifier::new("dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjX+".to_string());
+        let _ = PkceCodeChallenge::from_code_verifier_sha256(&bad);
     }
 }

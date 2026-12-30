@@ -287,7 +287,7 @@ where
         S: Fn(Duration),
     {
         // Get the request timeout and starting interval
-        let timeout_dt = self.compute_timeout(timeout)?;
+        let timeout_dt = self.compute_timeout(timeout);
         let mut interval = self.dev_auth_resp.interval();
 
         // Loop while requesting a token.
@@ -335,7 +335,7 @@ where
     {
         Box::pin(async move {
             // Get the request timeout and starting interval
-            let timeout_dt = self.compute_timeout(timeout)?;
+            let timeout_dt = self.compute_timeout(timeout);
             let mut interval = self.dev_auth_resp.interval();
 
             // Loop while requesting a token.
@@ -442,29 +442,17 @@ where
         }
     }
 
-    fn compute_timeout<RE>(
-        &self,
-        timeout: Option<Duration>,
-    ) -> Result<Timestamp, RequestTokenError<RE, DeviceCodeErrorResponse>>
-    where
-        RE: Error + 'static,
-    {
+    fn compute_timeout(&self, timeout: Option<Duration>) -> Timestamp {
         // Calculate the request timeout - if the user specified a timeout,
         // use that, otherwise use the value given by the device authorization
         // response.
         let timeout_dur = timeout.unwrap_or_else(|| self.dev_auth_resp.expires_in());
-        let jiff_timeout = jiff::SignedDuration::try_from(timeout_dur).map_err(|e| {
-            RequestTokenError::Other(format!(
-                "failed to convert `{timeout_dur:?}` to `jiff::SignedDuration`: {e}"
-            ))
-        })?;
 
-        // Calculate the DateTime at which the request times out.
-        let timeout_dt = (*self.time_fn)()
-            .checked_add(jiff_timeout)
-            .map_err(|_| RequestTokenError::Other("failed to calculate timeout".to_string()))?;
-
-        Ok(timeout_dt)
+        // Calculate the time at which the request times out. RFC 8628 doesn't limit `expires_in`,
+        // so use the latest supported time if the timeout is too large to represent.
+        jiff::SignedDuration::try_from(timeout_dur)
+            .and_then(|dur| (*self.time_fn)().checked_add(dur))
+            .unwrap_or(Timestamp::MAX)
     }
 }
 
@@ -713,7 +701,7 @@ mod tests {
     use crate::{
         DeviceAuthorizationResponse, DeviceAuthorizationUrl, DeviceCodeErrorResponse,
         DeviceCodeErrorResponseType, EmptyExtraDeviceAuthorizationFields, RequestTokenError, Scope,
-        StandardDeviceAuthorizationResponse, TokenResponse,
+        StandardDeviceAuthorizationResponse, TokenResponse, TokenUrl,
     };
 
     use http::header::{ACCEPT, AUTHORIZATION, CONTENT_TYPE};
@@ -904,6 +892,43 @@ mod tests {
         );
         assert_eq!(None, token.expires_in());
         assert!(token.refresh_token().is_none());
+    }
+
+    #[test]
+    fn test_device_token_large_timeout() {
+        let client = new_client()
+            .set_device_authorization_url(
+                DeviceAuthorizationUrl::new("https://deviceauth/here".to_string()).unwrap(),
+            )
+            .set_token_uri(TokenUrl::new("https://token/here".to_string()).unwrap());
+
+        let now = Timestamp::now();
+        for (expires_in, expected) in [
+            // The current time should be represented exactly, including fractional seconds.
+            (0, now),
+            (300, now + jiff::SignedDuration::from_secs(300)),
+            // Too large for `Timestamp`.
+            (253_402_300_799, Timestamp::MAX),
+            // Too large for `SignedDuration`.
+            (u64::MAX, Timestamp::MAX),
+        ] {
+            let details: StandardDeviceAuthorizationResponse =
+                serde_json::from_value(serde_json::json!({
+                    "device_code": "12345",
+                    "verification_uri": "https://verify/here",
+                    "user_code": "abcde",
+                    "expires_in": expires_in,
+                }))
+                .unwrap();
+            let request = client
+                .exchange_device_access_token(&details)
+                .set_time_fn(|| now);
+            assert_eq!(expected, request.compute_timeout(None));
+            assert_eq!(
+                expected,
+                request.compute_timeout(Some(Duration::from_secs(expires_in)))
+            );
+        }
     }
 
     struct IncreasingTime {

@@ -81,20 +81,56 @@ Support for the `curl` HTTP client has been removed, including the `curl` featur
 `oauth2_reqwest::ReqwestBlockingClient` and `oauth2_ureq::UreqClient` (see above). To continue using
 `curl`, implement the `SyncHttpClient` trait for a custom client.
 
-### Enable `getrandom`'s `wasm_js` feature for `wasm32-unknown-unknown` targets
+### Replace `chrono` with `jiff`
+
+The `chrono` dependency has been replaced with [`jiff`](https://docs.rs/jiff/1) 1.x. The following
+now use `jiff::Timestamp` instead of `chrono::DateTime<Utc>`:
+* The `exp()`, `iat()`, and `nbf()` methods of the `TokenIntrospectionResponse` trait, including
+  any custom implementations of this trait.
+* `StandardTokenIntrospectionResponse::set_exp()`, `set_iat()`, and `set_nbf()`.
+* The time function passed to `DeviceAccessTokenRequest::set_time_fn()`. For example, replace
+  `chrono::Utc::now` with `jiff::Timestamp::now`.
+
+`jiff::Timestamp` supports a smaller range than `chrono::DateTime<Utc>`. Introspection response
+timestamps outside this range are clamped to the nearest supported value. In particular,
+`253402300799` (9999-12-31T23:59:59Z), which may be used to indicate that a token never expires, is
+returned as `253402207200` (9999-12-30T22:00:00Z).
+
+### Enable JavaScript support for `wasm32-unknown-unknown` targets
+
+Two changes are needed for applications that target `wasm32-unknown-unknown` and run in a web
+browser or other JavaScript environment. No changes are needed for other targets.
+
+#### Enable `getrandom`'s `wasm_js` feature
 
 The `rand` dependency has been upgraded to 0.10, which uses `getrandom` 0.4. Following the
 [recommendation](https://docs.rs/getrandom/0.4/getrandom/#webassembly-support) in `getrandom`'s
-documentation, `oauth2` does not enable that crate's `wasm_js` feature. Instead, applications that
-target `wasm32-unknown-unknown` and run in a web browser or other JavaScript environment should add
-a direct dependency on `getrandom` to `Cargo.toml`:
+documentation, `oauth2` does not enable that crate's `wasm_js` feature. Instead, JavaScript WASM
+applications should add a direct dependency on `getrandom` to `Cargo.toml`:
 ```toml
 [target.'cfg(all(target_arch = "wasm32", target_os = "unknown"))'.dependencies]
 getrandom = { version = "0.4", features = ["wasm_js"] }
 ```
 
-Without this, `getrandom` will fail to compile for `wasm32-unknown-unknown` JavaScript targets. No
-changes are needed for other targets.
+Without this, `getrandom` will fail to compile for `wasm32-unknown-unknown` JavaScript targets.
+
+#### Enable `jiff`'s `js` feature
+
+Following the
+[recommendation](https://docs.rs/jiff/1/jiff/_documentation/platform/#the-js-crate-feature)
+in `jiff`'s documentation, `oauth2` does not enable that crate's `js` feature. Instead, applications
+should add a direct dependency on `jiff` to `Cargo.toml`:
+```toml
+[target.'cfg(all(target_arch = "wasm32", target_os = "unknown"))'.dependencies]
+jiff = { version = "1", default-features = false, features = ["js"] }
+```
+
+Unlike `getrandom`, omitting this feature does **not** cause a compiler error. Instead, using `jiff`
+to determine the current time will panic at runtime. This affects:
+* Applications that call `jiff::Timestamp::now()`, such as to check whether a token has expired
+  using `TokenIntrospectionResponse::exp()`.
+* The device authorization flow, unless a custom time function is provided via
+  `DeviceAccessTokenRequest::set_time_fn()`.
 
 ## Upgrading from 4.x to 5.x
 

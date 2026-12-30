@@ -101,6 +101,22 @@
 //! Note that applications can also provide a
 //! [custom backend](https://docs.rs/getrandom/0.4/getrandom/#custom-backend).
 //!
+//! This crate also uses [`jiff`](https://docs.rs/jiff/1) to represent timestamps. Following the
+//! [recommendation](https://docs.rs/jiff/1/jiff/_documentation/platform/#the-js-crate-feature)
+//! in `jiff`'s documentation, this crate does not enable `jiff`'s `js` feature. Instead,
+//! applications that run in a JavaScript environment should also add a direct dependency on `jiff`:
+//! ```toml
+//! [target.'cfg(all(target_arch = "wasm32", target_os = "unknown"))'.dependencies]
+//! jiff = { version = "1", default-features = false, features = ["js"] }
+//! ```
+//!
+//! Without this, the crate will still compile for `wasm32-unknown-unknown`, but using `jiff` to
+//! determine the current time will **panic at runtime**. This affects:
+//!  * Applications that call [`jiff::Timestamp::now`], such as to check whether a token has expired
+//!    using [`TokenIntrospectionResponse::exp`].
+//!  * The [device authorization flow](#device-authorization-flow), unless a custom time function is
+//!    provided via [`DeviceAccessTokenRequest::set_time_fn`].
+//!
 //! # Comparing secrets securely
 //!
 //! OAuth flows require comparing secrets received from the provider servers. To do so securely

@@ -5,7 +5,7 @@ use crate::{
     RevocableToken, Scope, SyncHttpClient, TokenResponse, TokenType,
 };
 
-use jiff::{fmt::serde::timestamp::second::optional as ts_seconds_option, Timestamp};
+use jiff::Timestamp;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
@@ -14,6 +14,33 @@ use std::error::Error;
 use std::fmt::Debug;
 use std::future::Future;
 use std::marker::PhantomData;
+
+/// (De)serializes optional timestamps as integer seconds since the Unix epoch.
+mod ts_seconds_option {
+    use jiff::Timestamp;
+    use serde::{Deserialize, Deserializer};
+
+    pub use jiff::fmt::serde::timestamp::second::optional::serialize;
+
+    /// Clamps timestamps to the range supported by [`Timestamp`].
+    ///
+    /// [RFC 7662](https://tools.ietf.org/html/rfc7662#section-2.2) doesn't limit the range of these
+    /// timestamps, so an out-of-range value (e.g., 9999-12-31T23:59:59Z, which is slightly greater
+    /// than [`Timestamp::MAX`]) shouldn't cause the whole response to be rejected.
+    pub fn deserialize<'de, D>(deserializer: D) -> Result<Option<Timestamp>, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        Option::<i64>::deserialize(deserializer)?
+            .map(|secs| {
+                Timestamp::from_second(
+                    secs.clamp(Timestamp::MIN.as_second(), Timestamp::MAX.as_second()),
+                )
+                .map_err(serde::de::Error::custom)
+            })
+            .transpose()
+    }
+}
 
 impl<
         TE,
@@ -456,6 +483,44 @@ mod tests {
     use http::header::{ACCEPT, AUTHORIZATION, CONTENT_TYPE};
     use http::{HeaderValue, Response, StatusCode};
     use jiff::Timestamp;
+
+    #[test]
+    fn test_token_introspection_timestamp_range() {
+        let parse = |exp: &str| {
+            serde_json::from_str::<crate::basic::BasicTokenIntrospectionResponse>(&format!(
+                r#"{{"active":true,"exp":{exp},"iat":{exp},"nbf":{exp}}}"#
+            ))
+        };
+
+        for (json, expected) in [
+            ("null", None),
+            ("0", Some(Timestamp::UNIX_EPOCH)),
+            ("-1", Some(Timestamp::from_second(-1).unwrap())),
+            // The largest supported timestamp, in seconds.
+            (
+                "253402207200",
+                Some(Timestamp::from_second(253402207200).unwrap()),
+            ),
+            // 9999-12-31T23:59:59Z, and other values outside the supported range.
+            (
+                "253402300799",
+                Some(Timestamp::from_second(253402207200).unwrap()),
+            ),
+            (
+                "9223372036854775807",
+                Some(Timestamp::from_second(253402207200).unwrap()),
+            ),
+            ("-9223372036854775808", Some(Timestamp::MIN)),
+        ] {
+            let response = parse(json).unwrap();
+            assert_eq!(expected, response.exp, "{json}");
+            assert_eq!(expected, response.iat, "{json}");
+            assert_eq!(expected, response.nbf, "{json}");
+        }
+
+        parse("1.5").unwrap_err();
+        parse(r#""1604073517""#).unwrap_err();
+    }
 
     #[test]
     fn test_token_introspection_successful_with_basic_auth_minimal_response() {

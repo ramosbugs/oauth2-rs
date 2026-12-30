@@ -91,8 +91,12 @@ where
     D: Deserializer<'de>,
 {
     if let Some(space_delimited) = Option::<String>::deserialize(deserializer)? {
+        // `split_whitespace` rather than `split(' ')`: an empty string or
+        // repeated/leading/trailing spaces must not yield empty entries
+        // (e.g. a token response with `"scope": ""` has no scopes, not one
+        // empty scope).
         let entries = space_delimited
-            .split(' ')
+            .split_whitespace()
             .map(|s| Value::String(s.to_string()))
             .collect();
         T::deserialize(Value::Array(entries)).map_err(serde::de::Error::custom)
@@ -389,5 +393,27 @@ mod tests {
             Some(vec!["v1".to_string(), "v2".to_string()]),
             list_of_strings.strings
         );
+    }
+
+    #[derive(Deserialize, Debug, Clone)]
+    pub struct ObjectWithSpaceDelimitedVec {
+        #[serde(deserialize_with = "crate::helpers::deserialize_space_delimited_vec")]
+        pub items: Option<Vec<String>>,
+    }
+
+    #[test]
+    fn test_deserialize_space_delimited_vec_empty_and_extra_spaces() {
+        for (json, expected) in [
+            (r#"{ "items": "" }"#, Some(vec![])),
+            (r#"{ "items": " " }"#, Some(vec![])),
+            (
+                r#"{ "items": " a  b " }"#,
+                Some(vec!["a".to_string(), "b".to_string()]),
+            ),
+            (r#"{ "items": null }"#, None),
+        ] {
+            let object: ObjectWithSpaceDelimitedVec = serde_json::from_str(json).unwrap();
+            assert_eq!(expected, object.items, "{json}");
+        }
     }
 }

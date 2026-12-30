@@ -29,8 +29,8 @@ To continue using `reqwest`:
    oauth2 = "6.0.0-alpha.1"
    # The `blocking` feature is only needed for the synchronous client.
    oauth2-reqwest = { version = "0.1", features = ["blocking"] }
-   # Select a TLS backend via reqwest's own feature flags. The default features include rustls.
-   reqwest = "0.13"
+   # A TLS provider (e.g., `rustls` or `native-tls`) is required.
+   reqwest = { version = "0.13", features = ["rustls"] }
    ```
 2. Replace `oauth2::reqwest` with `reqwest`, and wrap the client in `ReqwestClient` (asynchronous) or
    `ReqwestBlockingClient` (synchronous):

@@ -116,6 +116,18 @@
 //! not auto-derived for this crate's secret types, and the lack of [`PartialEq`] is intended to
 //! prompt users to think more carefully about these comparisons.
 //!
+//! # Zeroizing secrets in memory
+//!
+//! This crate's secret types (e.g., [`ClientSecret`], [`AccessToken`], and [`PkceCodeVerifier`])
+//! use the [`zeroize`](https://docs.rs/zeroize/1) crate to clear their contents from memory when
+//! dropped. The temporary buffers that this crate uses to generate secrets, construct HTTP Basic
+//! authentication credentials, and parse HTTP response bodies are also zeroized.
+//!
+//! Zeroization is a best-effort defense-in-depth that does **not** cover every copy of a secret. In
+//! particular, it does not cover HTTP requests or responses (managed by the `http` crate and each
+//! HTTP client implementation), authorization URLs, errors containing raw server responses,
+//! or copies made by the application.
+//!
 //! # Getting started: Authorization Code Grant w/ PKCE
 //!
 //! This is the most common OAuth2 flow. PKCE is recommended whenever the OAuth2 client has no

@@ -8,6 +8,7 @@ use http::header::{ACCEPT, AUTHORIZATION, CONTENT_TYPE};
 use http::{HeaderValue, StatusCode};
 use serde::de::DeserializeOwned;
 use url::{form_urlencoded, Url};
+use zeroize::Zeroizing;
 
 use std::borrow::Cow;
 use std::error::Error;
@@ -115,15 +116,28 @@ pub(crate) fn endpoint_request<'a>(
             // Section 2.3.1 of RFC 6749 requires separately url-encoding the id and secret
             // before using them as HTTP Basic auth username and password. Note that this is
             // not standard for ordinary Basic auth, so HTTP clients won't do it for us.
-            let urlencoded_id: String =
-                form_urlencoded::byte_serialize(client_id.as_bytes()).collect();
-            let urlencoded_secret: String =
-                form_urlencoded::byte_serialize(secret.secret().as_bytes()).collect();
-            let b64_credential =
-                BASE64_STANDARD.encode(format!("{}:{}", &urlencoded_id, urlencoded_secret));
+            //
+            // Each buffer is allocated with sufficient capacity upfront since growing it would
+            // leave behind copies of the secret that aren't zeroized.
+            let mut credential = Zeroizing::new(String::with_capacity(
+                max_urlencoded_len(client_id) + ":".len() + max_urlencoded_len(secret.secret()),
+            ));
+            credential.extend(form_urlencoded::byte_serialize(client_id.as_bytes()));
+            credential.push(':');
+            credential.extend(form_urlencoded::byte_serialize(secret.secret().as_bytes()));
+
+            let b64_credential = Zeroizing::new(BASE64_STANDARD.encode(credential.as_bytes()));
+
+            const BASIC_PREFIX: &str = "Basic ";
+            let mut header_value = Zeroizing::new(String::with_capacity(
+                BASIC_PREFIX.len() + b64_credential.len(),
+            ));
+            header_value.push_str(BASIC_PREFIX);
+            header_value.push_str(&b64_credential);
+
             builder = builder.header(
                 AUTHORIZATION,
-                HeaderValue::from_str(&format!("Basic {}", &b64_credential)).unwrap(),
+                HeaderValue::from_str(&header_value).expect("header should be valid"),
             );
         }
         (AuthType::RequestBody, _) | (AuthType::BasicAuth, None) => {
@@ -146,12 +160,30 @@ pub(crate) fn endpoint_request<'a>(
             .as_slice(),
     );
 
-    let body = form_urlencoded::Serializer::new(String::new())
-        .extend_pairs(params)
-        .finish()
-        .into_bytes();
+    builder.body(urlencode_params(&params).into_bytes())
+}
 
-    builder.body(body)
+/// Returns the maximum possible length of `value` once it has been form-urlencoded.
+fn max_urlencoded_len(value: &str) -> usize {
+    // In the worst case, every byte is percent-encoded.
+    value.len() * "%XX".len()
+}
+
+/// Form-urlencodes the request parameters, which may include secrets.
+fn urlencode_params(params: &[(&str, &str)]) -> String {
+    // Allocate the maximum capacity upfront since growing the buffer would leave behind copies of
+    // the secrets that aren't zeroized. Each parameter is encoded as `key=value`, separated by `&`.
+    let capacity = params
+        .iter()
+        .map(|(k, v)| max_urlencoded_len(k) + "=".len() + max_urlencoded_len(v) + "&".len())
+        .sum();
+
+    let encoded = form_urlencoded::Serializer::new(String::with_capacity(capacity))
+        .extend_pairs(params)
+        .finish();
+    debug_assert!(encoded.len() <= capacity);
+    debug_assert!(encoded.capacity() == capacity);
+    encoded
 }
 
 pub(crate) fn endpoint_response<RE, TE, DO>(
@@ -162,6 +194,8 @@ where
     TE: ErrorResponse,
     DO: DeserializeOwned,
 {
+    let http_response = http_response.map(Zeroizing::new);
+
     check_response_status(&http_response)?;
 
     check_response_body(&http_response)?;
@@ -178,11 +212,11 @@ where
     RE: Error + 'static,
     TE: ErrorResponse,
 {
-    check_response_status(&http_response)
+    check_response_status(&http_response.map(Zeroizing::new))
 }
 
 fn check_response_status<RE, TE>(
-    http_response: &HttpResponse,
+    http_response: &http::Response<Zeroizing<Vec<u8>>>,
 ) -> Result<(), RequestTokenError<RE, TE>>
 where
     RE: Error + 'static,
@@ -209,7 +243,7 @@ where
 }
 
 fn check_response_body<RE, TE>(
-    http_response: &HttpResponse,
+    http_response: &http::Response<Zeroizing<Vec<u8>>>,
 ) -> Result<(), RequestTokenError<RE, TE>>
 where
     RE: Error + 'static,
@@ -247,10 +281,22 @@ where
 
 #[cfg(test)]
 mod tests {
+    use super::urlencode_params;
     use crate::tests::{new_client, FakeError};
     use crate::{AuthorizationCode, TokenResponse};
 
     use http::{Response, StatusCode};
+
+    #[test]
+    fn test_urlencode_params() {
+        assert_eq!(urlencode_params(&[]), "");
+        assert_eq!(
+            urlencode_params(&[("a", "b"), ("pass word", "p&s=:/ é~"), ("empty", "")]),
+            "a=b&pass+word=p%26s%3D%3A%2F+%C3%A9%7E&empty=",
+        );
+        // Worst case for the buffer capacity: every byte is percent-encoded.
+        assert_eq!(urlencode_params(&[("&", "é:")]), "%26=%C3%A9%3A");
+    }
 
     #[tokio::test]
     async fn test_async_client_closure() {

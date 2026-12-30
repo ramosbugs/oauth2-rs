@@ -3,12 +3,21 @@ use rand::{rng, RngExt};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use url::Url;
+use zeroize::{ZeroizeOnDrop, Zeroizing};
 
 use std::fmt::Error as FormatterError;
 use std::fmt::{Debug, Formatter};
 #[cfg(feature = "timing-resistant-secret-traits")]
 use std::hash::{Hash, Hasher};
 use std::ops::Deref;
+
+/// Generates random bytes that are zeroized when dropped.
+fn new_random_bytes(num_bytes: u32) -> Zeroizing<Vec<u8>> {
+    // Fill a preallocated buffer since growing it would leave behind copies that aren't zeroized.
+    let mut random_bytes = Zeroizing::new(vec![0; num_bytes as usize]);
+    rng().fill(random_bytes.as_mut_slice());
+    random_bytes
+}
 
 macro_rules! new_type {
     // Convenience pattern without an impl.
@@ -151,13 +160,13 @@ macro_rules! new_secret_type {
             #[$attr]
         )*
         #[cfg_attr(feature = "timing-resistant-secret-traits", derive(Eq))]
-        pub struct $name($type);
+        pub struct $name(Zeroizing<$type>);
         impl $name {
             $($item)*
 
             #[doc = $new_doc]
             pub fn new(s: $type) -> Self {
-                $name(s)
+                $name(Zeroizing::new(s))
             }
 
             #[doc = $secret_doc]
@@ -172,8 +181,14 @@ macro_rules! new_secret_type {
             /// # Security Warning
             ///
             /// Leaking this value may compromise the security of the OAuth2 flow.
-            pub fn into_secret(self) -> $type { self.0 }
+            ///
+            /// Unlike this type, the returned value is **not** zeroized when dropped. Callers are
+            /// responsible for clearing it from memory (e.g., by wrapping it in
+            /// [`zeroize::Zeroizing`](https://docs.rs/zeroize/1/zeroize/struct.Zeroizing.html)).
+            pub fn into_secret(mut self) -> $type { std::mem::take(&mut *self.0) }
         }
+        // The inner `Zeroizing` implements the actual zeroization.
+        impl ZeroizeOnDrop for $name {}
         impl Debug for $name {
             fn fmt(&self, f: &mut Formatter) -> Result<(), FormatterError> {
                 write!(f, concat!(stringify!($name), "([redacted])"))
@@ -183,14 +198,14 @@ macro_rules! new_secret_type {
         #[cfg(feature = "timing-resistant-secret-traits")]
         impl PartialEq for $name {
             fn eq(&self, other: &Self) -> bool {
-                Sha256::digest(&self.0) == Sha256::digest(&other.0)
+                Sha256::digest(self.secret()) == Sha256::digest(other.secret())
             }
         }
 
         #[cfg(feature = "timing-resistant-secret-traits")]
         impl Hash for $name {
             fn hash<H: Hasher>(&self, state: &mut H) {
-                Sha256::digest(&self.0).hash(state)
+                Sha256::digest(self.secret()).hash(state)
             }
         }
 
@@ -473,8 +488,8 @@ impl PkceCodeChallenge {
         // characters and a maximum length of 128 characters".
         // This implies 32-96 octets of random data to be base64 encoded.
         assert!((32..=96).contains(&num_bytes));
-        let random_bytes: Vec<u8> = (0..num_bytes).map(|_| rng().random()).collect();
-        PkceCodeVerifier::new(BASE64_URL_SAFE_NO_PAD.encode(random_bytes))
+        let random_bytes = new_random_bytes(num_bytes);
+        PkceCodeVerifier::new(BASE64_URL_SAFE_NO_PAD.encode(&random_bytes))
     }
 
     /// Generate a SHA-256 PKCE code challenge from the supplied PKCE code verifier.
@@ -568,8 +583,8 @@ new_secret_type![
         ///
         /// * `num_bytes` - Number of random bytes to generate, prior to base64-encoding.
         pub fn new_random_len(num_bytes: u32) -> Self {
-            let random_bytes: Vec<u8> = (0..num_bytes).map(|_| rng().random()).collect();
-            CsrfToken::new(BASE64_URL_SAFE_NO_PAD.encode(random_bytes))
+            let random_bytes = new_random_bytes(num_bytes);
+            CsrfToken::new(BASE64_URL_SAFE_NO_PAD.encode(&random_bytes))
         }
     }
 ];
@@ -614,7 +629,35 @@ new_secret_type![
 
 #[cfg(test)]
 mod tests {
-    use crate::{ClientSecret, CsrfToken, PkceCodeChallenge, PkceCodeVerifier};
+    use crate::{
+        AccessToken, AuthorizationCode, ClientSecret, CsrfToken, DeviceCode, PkceCodeChallenge,
+        PkceCodeVerifier, RefreshToken, ResourceOwnerPassword, UserCode, VerificationUriComplete,
+    };
+
+    use zeroize::ZeroizeOnDrop;
+
+    #[test]
+    fn test_secrets_zeroize_on_drop() {
+        fn assert_zeroize_on_drop<T: ZeroizeOnDrop>() {}
+
+        assert_zeroize_on_drop::<AccessToken>();
+        assert_zeroize_on_drop::<AuthorizationCode>();
+        assert_zeroize_on_drop::<ClientSecret>();
+        assert_zeroize_on_drop::<CsrfToken>();
+        assert_zeroize_on_drop::<DeviceCode>();
+        assert_zeroize_on_drop::<PkceCodeVerifier>();
+        assert_zeroize_on_drop::<RefreshToken>();
+        assert_zeroize_on_drop::<ResourceOwnerPassword>();
+        assert_zeroize_on_drop::<UserCode>();
+        assert_zeroize_on_drop::<VerificationUriComplete>();
+    }
+
+    #[test]
+    fn test_secret_serde() {
+        let secret: ClientSecret = serde_json::from_str("\"top_secret\"").unwrap();
+        assert_eq!(secret.secret(), "top_secret");
+        assert_eq!(serde_json::to_string(&secret).unwrap(), "\"top_secret\"");
+    }
 
     #[test]
     fn test_secret_conversion() {

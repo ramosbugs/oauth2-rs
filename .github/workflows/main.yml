@@ -77,10 +77,7 @@ jobs:
         if: ${{ matrix.rust_os.rust == 'stable' }}
         run: |
           cargo ${CARGO_LOCKED} install --force cargo-audit
-          # The chrono thread safety issue doesn't affect this crate since the crate does not rely
-          # on the system's local time zone, only UTC. See:
-          # https://github.com/chronotope/chrono/issues/499#issuecomment-946388161
-          cargo ${CARGO_LOCKED} audit --ignore RUSTSEC-2020-0159
+          cargo ${CARGO_LOCKED} audit
 
       # `oauth2` requires WASM users to enable `getrandom`'s `wasm_js` feature themselves, which the
       # `wasm-test` crate does via its own `wasm_js` feature.

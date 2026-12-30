@@ -8,7 +8,7 @@ use crate::{
     TokenIntrospectionResponse, TokenResponse, TokenUrl, UserCode,
 };
 
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
@@ -87,7 +87,7 @@ where
             extra_params: Vec::new(),
             token_url,
             dev_auth_resp: auth_response,
-            time_fn: Arc::new(Utc::now),
+            time_fn: Arc::new(Timestamp::now),
             max_backoff_interval: None,
             _phantom: PhantomData,
         }
@@ -215,7 +215,7 @@ where
     pub(crate) extra_params: Vec<(Cow<'a, str>, Cow<'a, str>)>,
     pub(crate) token_url: &'a TokenUrl,
     pub(crate) dev_auth_resp: &'a DeviceAuthorizationResponse<EF>,
-    pub(crate) time_fn: Arc<dyn Fn() -> DateTime<Utc> + Send + Sync + 'b>,
+    pub(crate) time_fn: Arc<dyn Fn() -> Timestamp + Send + Sync + 'b>,
     pub(crate) max_backoff_interval: Option<Duration>,
     pub(crate) _phantom: PhantomData<(TR, EF)>,
 }
@@ -252,7 +252,7 @@ where
     /// This function is used while polling the authorization server.
     pub fn set_time_fn<'t, T>(self, time_fn: T) -> DeviceAccessTokenRequest<'a, 't, TR, EF>
     where
-        T: Fn() -> DateTime<Utc> + Send + Sync + 't,
+        T: Fn() -> Timestamp + Send + Sync + 't,
     {
         DeviceAccessTokenRequest {
             auth_type: self.auth_type,
@@ -287,7 +287,7 @@ where
         S: Fn(Duration),
     {
         // Get the request timeout and starting interval
-        let timeout_dt = self.compute_timeout(timeout)?;
+        let timeout_dt = self.compute_timeout(timeout);
         let mut interval = self.dev_auth_resp.interval();
 
         // Loop while requesting a token.
@@ -335,7 +335,7 @@ where
     {
         Box::pin(async move {
             // Get the request timeout and starting interval
-            let timeout_dt = self.compute_timeout(timeout)?;
+            let timeout_dt = self.compute_timeout(timeout);
             let mut interval = self.dev_auth_resp.interval();
 
             // Loop while requesting a token.
@@ -442,29 +442,17 @@ where
         }
     }
 
-    fn compute_timeout<RE>(
-        &self,
-        timeout: Option<Duration>,
-    ) -> Result<DateTime<Utc>, RequestTokenError<RE, DeviceCodeErrorResponse>>
-    where
-        RE: Error + 'static,
-    {
+    fn compute_timeout(&self, timeout: Option<Duration>) -> Timestamp {
         // Calculate the request timeout - if the user specified a timeout,
         // use that, otherwise use the value given by the device authorization
         // response.
         let timeout_dur = timeout.unwrap_or_else(|| self.dev_auth_resp.expires_in());
-        let chrono_timeout = chrono::Duration::from_std(timeout_dur).map_err(|e| {
-            RequestTokenError::Other(format!(
-                "failed to convert `{timeout_dur:?}` to `chrono::Duration`: {e}"
-            ))
-        })?;
 
-        // Calculate the DateTime at which the request times out.
-        let timeout_dt = (*self.time_fn)()
-            .checked_add_signed(chrono_timeout)
-            .ok_or_else(|| RequestTokenError::Other("failed to calculate timeout".to_string()))?;
-
-        Ok(timeout_dt)
+        // Calculate the time at which the request times out. RFC 8628 doesn't limit `expires_in`,
+        // so use the latest supported time if the timeout is too large to represent.
+        jiff::SignedDuration::try_from(timeout_dur)
+            .and_then(|dur| (*self.time_fn)().checked_add(dur))
+            .unwrap_or(Timestamp::MAX)
     }
 }
 
@@ -713,12 +701,12 @@ mod tests {
     use crate::{
         DeviceAuthorizationResponse, DeviceAuthorizationUrl, DeviceCodeErrorResponse,
         DeviceCodeErrorResponseType, EmptyExtraDeviceAuthorizationFields, RequestTokenError, Scope,
-        StandardDeviceAuthorizationResponse, TokenResponse,
+        StandardDeviceAuthorizationResponse, TokenResponse, TokenUrl,
     };
 
-    use chrono::{DateTime, Utc};
     use http::header::{ACCEPT, AUTHORIZATION, CONTENT_TYPE};
     use http::{HeaderValue, Response, StatusCode};
+    use jiff::Timestamp;
 
     use std::time::Duration;
 
@@ -906,6 +894,75 @@ mod tests {
         assert!(token.refresh_token().is_none());
     }
 
+    #[test]
+    fn test_device_token_large_timeout() {
+        let client = new_client()
+            .set_device_authorization_url(
+                DeviceAuthorizationUrl::new("https://deviceauth/here".to_string()).unwrap(),
+            )
+            .set_token_uri(TokenUrl::new("https://token/here".to_string()).unwrap());
+
+        // Include a start time before the Unix epoch.
+        for now in [
+            Timestamp::now(),
+            Timestamp::new(-100, -500_000_000).unwrap(),
+        ] {
+            for (expires_in, expected) in [
+                // The current time should be represented exactly, including fractional seconds.
+                (0, now),
+                (300, now + jiff::SignedDuration::from_secs(300)),
+                // Too large for `Timestamp`.
+                (253_402_300_799, Timestamp::MAX),
+                // Too large for `SignedDuration`.
+                (u64::MAX, Timestamp::MAX),
+            ] {
+                let details: StandardDeviceAuthorizationResponse =
+                    serde_json::from_value(serde_json::json!({
+                        "device_code": "12345",
+                        "verification_uri": "https://verify/here",
+                        "user_code": "abcde",
+                        "expires_in": expires_in,
+                    }))
+                    .unwrap();
+                let request = client
+                    .exchange_device_access_token(&details)
+                    .set_time_fn(|| now);
+                assert_eq!(expected, request.compute_timeout(None));
+                assert_eq!(
+                    expected,
+                    request.compute_timeout(Some(Duration::from_secs(expires_in)))
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn test_device_token_fractional_timeout() {
+        let details = new_device_auth_details(20);
+        let client =
+            new_client().set_token_uri(TokenUrl::new("https://token/here".to_string()).unwrap());
+
+        for (start, expected) in [
+            (
+                Timestamp::from_second(1_000_000).unwrap(),
+                Timestamp::new(1_000_001, 500_000_000).unwrap(),
+            ),
+            // The timeout crosses the Unix epoch.
+            (
+                Timestamp::from_second(-1).unwrap(),
+                Timestamp::new(0, 500_000_000).unwrap(),
+            ),
+        ] {
+            let request = client
+                .exchange_device_access_token(&details)
+                .set_time_fn(|| start);
+            assert_eq!(
+                expected,
+                request.compute_timeout(Some(Duration::from_millis(1500)))
+            );
+        }
+    }
+
     struct IncreasingTime {
         times: std::ops::RangeFrom<i64>,
     }
@@ -914,14 +971,14 @@ mod tests {
         fn new() -> Self {
             Self { times: (0..) }
         }
-        fn next(&mut self) -> DateTime<Utc> {
+        fn next(&mut self) -> Timestamp {
             let next_value = self.times.next().unwrap();
-            DateTime::from_timestamp(next_value, 0).unwrap()
+            Timestamp::from_second(next_value).unwrap()
         }
     }
 
     /// Creates a time function that increments by one second each time.
-    fn mock_time_fn() -> impl Fn() -> DateTime<Utc> + Send + Sync {
+    fn mock_time_fn() -> impl Fn() -> Timestamp + Send + Sync {
         let timer = std::sync::Mutex::new(IncreasingTime::new());
         move || timer.lock().unwrap().next()
     }

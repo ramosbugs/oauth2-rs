@@ -5,8 +5,7 @@ use crate::{
     RevocableToken, Scope, SyncHttpClient, TokenResponse, TokenType,
 };
 
-use chrono::serde::ts_seconds_option;
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
@@ -15,6 +14,51 @@ use std::error::Error;
 use std::fmt::Debug;
 use std::future::Future;
 use std::marker::PhantomData;
+
+/// (De)serializes optional timestamps as integer seconds since the Unix epoch.
+mod ts_seconds_option {
+    use jiff::Timestamp;
+    use serde::{Deserialize, Deserializer, Serializer};
+
+    /// Rounds timestamps down to the nearest second.
+    pub fn serialize<S>(timestamp: &Option<Timestamp>, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: Serializer,
+    {
+        match timestamp {
+            None => serializer.serialize_none(),
+            Some(timestamp) => {
+                // `Timestamp::as_second` truncates toward zero. Round pre-epoch timestamps with a
+                // fractional second down instead, as earlier releases of this crate did.
+                let secs = if timestamp.subsec_nanosecond() < 0 {
+                    timestamp.as_second() - 1
+                } else {
+                    timestamp.as_second()
+                };
+                serializer.serialize_some(&secs)
+            }
+        }
+    }
+
+    /// Clamps timestamps to the range supported by [`Timestamp`].
+    ///
+    /// [RFC 7662](https://tools.ietf.org/html/rfc7662#section-2.2) doesn't limit the range of these
+    /// timestamps, so an out-of-range value (e.g., 9999-12-31T23:59:59Z, which is slightly greater
+    /// than [`Timestamp::MAX`]) shouldn't cause the whole response to be rejected.
+    pub fn deserialize<'de, D>(deserializer: D) -> Result<Option<Timestamp>, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        Option::<i64>::deserialize(deserializer)?
+            .map(|secs| {
+                Timestamp::from_second(
+                    secs.clamp(Timestamp::MIN.as_second(), Timestamp::MAX.as_second()),
+                )
+                .map_err(serde::de::Error::custom)
+            })
+            .transpose()
+    }
+}
 
 impl<
         TE,
@@ -224,15 +268,15 @@ pub trait TokenIntrospectionResponse: Debug + DeserializeOwned + Serialize {
     /// OPTIONAL.  Integer timestamp, measured in the number of seconds
     /// since January 1 1970 UTC, indicating when this token will expire,
     /// as defined in JWT [RFC7519](https://tools.ietf.org/html/rfc7519).
-    fn exp(&self) -> Option<DateTime<Utc>>;
+    fn exp(&self) -> Option<Timestamp>;
     /// OPTIONAL.  Integer timestamp, measured in the number of seconds
     /// since January 1 1970 UTC, indicating when this token was
     /// originally issued, as defined in JWT [RFC7519](https://tools.ietf.org/html/rfc7519).
-    fn iat(&self) -> Option<DateTime<Utc>>;
+    fn iat(&self) -> Option<Timestamp>;
     /// OPTIONAL.  Integer timestamp, measured in the number of seconds
     /// since January 1 1970 UTC, indicating when this token is not to be
     /// used before, as defined in JWT [RFC7519](https://tools.ietf.org/html/rfc7519).
-    fn nbf(&self) -> Option<DateTime<Utc>>;
+    fn nbf(&self) -> Option<Timestamp>;
     /// OPTIONAL.  Subject of the token, as defined in JWT [RFC7519](https://tools.ietf.org/html/rfc7519).
     /// Usually a machine-readable identifier of the resource owner who
     /// authorized this token.
@@ -281,15 +325,15 @@ where
     #[serde(skip_serializing_if = "Option::is_none")]
     #[serde(with = "ts_seconds_option")]
     #[serde(default)]
-    exp: Option<DateTime<Utc>>,
+    exp: Option<Timestamp>,
     #[serde(skip_serializing_if = "Option::is_none")]
     #[serde(with = "ts_seconds_option")]
     #[serde(default)]
-    iat: Option<DateTime<Utc>>,
+    iat: Option<Timestamp>,
     #[serde(skip_serializing_if = "Option::is_none")]
     #[serde(with = "ts_seconds_option")]
     #[serde(default)]
-    nbf: Option<DateTime<Utc>>,
+    nbf: Option<Timestamp>,
     #[serde(skip_serializing_if = "Option::is_none")]
     sub: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -356,15 +400,15 @@ where
         self.token_type = token_type;
     }
     /// Sets the `set_exp` field.
-    pub fn set_exp(&mut self, exp: Option<DateTime<Utc>>) {
+    pub fn set_exp(&mut self, exp: Option<Timestamp>) {
         self.exp = exp;
     }
     /// Sets the `set_iat` field.
-    pub fn set_iat(&mut self, iat: Option<DateTime<Utc>>) {
+    pub fn set_iat(&mut self, iat: Option<Timestamp>) {
         self.iat = iat;
     }
     /// Sets the `set_nbf` field.
-    pub fn set_nbf(&mut self, nbf: Option<DateTime<Utc>>) {
+    pub fn set_nbf(&mut self, nbf: Option<Timestamp>) {
         self.nbf = nbf;
     }
     /// Sets the `set_sub` field.
@@ -419,15 +463,15 @@ where
         self.token_type.as_ref()
     }
 
-    fn exp(&self) -> Option<DateTime<Utc>> {
+    fn exp(&self) -> Option<Timestamp> {
         self.exp
     }
 
-    fn iat(&self) -> Option<DateTime<Utc>> {
+    fn iat(&self) -> Option<Timestamp> {
         self.iat
     }
 
-    fn nbf(&self) -> Option<DateTime<Utc>> {
+    fn nbf(&self) -> Option<Timestamp> {
         self.nbf
     }
 
@@ -454,9 +498,96 @@ mod tests {
     use crate::tests::{mock_http_client, new_client};
     use crate::{AccessToken, AuthType, ClientId, IntrospectionUrl, RedirectUrl, Scope};
 
-    use chrono::DateTime;
     use http::header::{ACCEPT, AUTHORIZATION, CONTENT_TYPE};
     use http::{HeaderValue, Response, StatusCode};
+    use jiff::Timestamp;
+
+    #[test]
+    fn test_token_introspection_timestamp_range() {
+        let parse = |exp: &str| {
+            serde_json::from_str::<crate::basic::BasicTokenIntrospectionResponse>(&format!(
+                r#"{{"active":true,"exp":{exp},"iat":{exp},"nbf":{exp}}}"#
+            ))
+        };
+
+        for (json, expected) in [
+            ("null", None),
+            ("0", Some(Timestamp::UNIX_EPOCH)),
+            ("-1", Some(Timestamp::from_second(-1).unwrap())),
+            // The largest supported timestamp, in seconds.
+            (
+                "253402207200",
+                Some(Timestamp::from_second(253402207200).unwrap()),
+            ),
+            // 9999-12-31T23:59:59Z, and other values outside the supported range.
+            (
+                "253402300799",
+                Some(Timestamp::from_second(253402207200).unwrap()),
+            ),
+            (
+                "9223372036854775807",
+                Some(Timestamp::from_second(253402207200).unwrap()),
+            ),
+            // The smallest supported timestamp, in seconds.
+            ("-377705023201", Some(Timestamp::MIN)),
+            // Values just outside the supported range.
+            (
+                "253402207201",
+                Some(Timestamp::from_second(253402207200).unwrap()),
+            ),
+            ("-377705023202", Some(Timestamp::MIN)),
+            ("-9223372036854775808", Some(Timestamp::MIN)),
+        ] {
+            let response = parse(json).unwrap();
+            assert_eq!(expected, response.exp, "{json}");
+            assert_eq!(expected, response.iat, "{json}");
+            assert_eq!(expected, response.nbf, "{json}");
+        }
+
+        parse("1.5").unwrap_err();
+        parse(r#""1604073517""#).unwrap_err();
+        parse(r#""2020-10-30T15:58:37Z""#).unwrap_err();
+    }
+
+    #[test]
+    fn test_token_introspection_timestamps_round_trip() {
+        for json in [
+            r#"{"active":true,"exp":1604073517,"iat":-1,"nbf":0}"#,
+            // The smallest and largest supported timestamps, in seconds.
+            r#"{"active":true,"exp":253402207200,"iat":-377705023201}"#,
+            r#"{"active":true}"#,
+        ] {
+            let response =
+                serde_json::from_str::<crate::basic::BasicTokenIntrospectionResponse>(json)
+                    .unwrap();
+            assert_eq!(json, serde_json::to_string(&response).unwrap());
+        }
+
+        // Null timestamps are omitted.
+        let response = serde_json::from_str::<crate::basic::BasicTokenIntrospectionResponse>(
+            r#"{"active":true,"exp":null,"iat":null,"nbf":null}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            r#"{"active":true}"#,
+            serde_json::to_string(&response).unwrap()
+        );
+    }
+
+    #[test]
+    fn test_token_introspection_timestamps_serialize_rounding_down() {
+        let mut response = serde_json::from_str::<crate::basic::BasicTokenIntrospectionResponse>(
+            r#"{"active":true}"#,
+        )
+        .unwrap();
+        response.set_exp(Some(Timestamp::new(1604073517, 999_999_999).unwrap()));
+        response.set_iat(Some(Timestamp::new(-1, -500_000_000).unwrap()));
+        response.set_nbf(Some(Timestamp::new(0, -1).unwrap()));
+        assert_eq!(
+            r#"{"active":true,"exp":1604073517,"iat":-2,"nbf":-1}"#,
+            serde_json::to_string(&response).unwrap()
+        );
+    }
 
     #[test]
     fn test_token_introspection_successful_with_basic_auth_minimal_response() {
@@ -574,15 +705,15 @@ mod tests {
             introspection_response.token_type
         );
         assert_eq!(
-            Some(DateTime::from_timestamp(1604073517, 0).unwrap()),
+            Some(Timestamp::from_second(1604073517).unwrap()),
             introspection_response.exp
         );
         assert_eq!(
-            Some(DateTime::from_timestamp(1604073217, 0).unwrap()),
+            Some(Timestamp::from_second(1604073217).unwrap()),
             introspection_response.iat
         );
         assert_eq!(
-            Some(DateTime::from_timestamp(1604073317, 0).unwrap()),
+            Some(Timestamp::from_second(1604073317).unwrap()),
             introspection_response.nbf
         );
         assert_eq!(Some("demo".to_string()), introspection_response.sub);

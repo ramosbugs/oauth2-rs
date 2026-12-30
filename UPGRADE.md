@@ -129,8 +129,36 @@ Unlike `getrandom`, omitting this feature does **not** cause a compiler error. I
 to determine the current time will panic at runtime. This affects:
 * Applications that call `jiff::Timestamp::now()`, such as to check whether a token has expired
   using `TokenIntrospectionResponse::exp()`.
-* The device authorization flow, unless a custom time function is provided via
-  `DeviceAccessTokenRequest::set_time_fn()`.
+* The device authorization flow, unless custom time functions are provided via both
+  `DeviceAuthorizationRequest::set_time_fn()` and `DeviceAccessTokenRequest::set_time_fn()`.
+
+### Set the time function for device authorization requests
+
+`DeviceAccessTokenRequest::request()` and `request_async()` now stop polling once `expires_in` has
+elapsed since the device authorization response was received. Previously, this was measured from the
+start of polling, which could be after the device code had already expired. If an explicit `timeout`
+is specified, it is still measured from the start of polling, but it can no longer extend polling
+past the device code's expiration.
+
+If you call `DeviceAccessTokenRequest::set_time_fn()` (e.g., to use a mock clock in tests), also
+pass a function that uses the same clock to the new `DeviceAuthorizationRequest::set_time_fn()`
+method. Otherwise, polling may stop too early or too late.
+
+`DeviceAccessTokenRequest` no longer has a separate lifetime parameter for its time function. If you
+specify this type's lifetimes explicitly, replace `DeviceAccessTokenRequest<'a, 'b, TR, EF>` with
+`DeviceAccessTokenRequest<'a, TR, EF>`. The time function can still have a shorter lifetime than the
+`Client`.
+
+### Replace uses of `Deserialize` for `DeviceAuthorizationResponse`
+
+`DeviceAuthorizationResponse` no longer implements `Deserialize`, since the server's response
+doesn't include the time at which it was received. This type still implements `Serialize`, and its
+serialized form has not changed.
+
+To deserialize this type, use the new `DeviceAuthorizationResponse::from_json()` method instead,
+which also takes the time at which the response was received. Clients that save a response and
+restore it later should also save the time returned by the new `received_at()` method, and pass it
+to `from_json()`. Servers can construct this type directly using the new `new()` method and setters.
 
 ## Upgrading from 4.x to 5.x
 

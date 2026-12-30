@@ -1,5 +1,5 @@
 use crate::basic::BasicErrorResponseType;
-use crate::endpoint::{endpoint_request, endpoint_response};
+use crate::endpoint::{deserialize_json, endpoint_request, endpoint_response};
 use crate::types::VerificationUriComplete;
 use crate::{
     AsyncHttpClient, AuthType, Client, ClientId, ClientSecret, DeviceAuthorizationUrl, DeviceCode,
@@ -10,7 +10,7 @@ use crate::{
 
 use jiff::Timestamp;
 use serde::de::DeserializeOwned;
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Serialize, Serializer};
 
 use std::borrow::Cow;
 use std::error::Error;
@@ -62,12 +62,15 @@ where
         device_authorization_url: &'a DeviceAuthorizationUrl,
     ) -> DeviceAuthorizationRequest<'a, TE> {
         DeviceAuthorizationRequest {
-            auth_type: &self.auth_type,
-            client_id: &self.client_id,
-            client_secret: self.client_secret.as_ref(),
-            extra_params: Vec::new(),
-            scopes: Vec::new(),
-            device_authorization_url,
+            parameters: DeviceAuthorizationRequestParameters {
+                auth_type: &self.auth_type,
+                client_id: &self.client_id,
+                client_secret: self.client_secret.as_ref(),
+                extra_params: Vec::new(),
+                scopes: Vec::new(),
+                device_authorization_url,
+            },
+            time_fn: Arc::new(Timestamp::now),
             _phantom: PhantomData,
         }
     }
@@ -76,7 +79,7 @@ where
         &'a self,
         token_url: &'a TokenUrl,
         auth_response: &'a DeviceAuthorizationResponse<EF>,
-    ) -> DeviceAccessTokenRequest<'a, 'static, TR, EF>
+    ) -> DeviceAccessTokenRequest<'a, TR, EF>
     where
         EF: ExtraDeviceAuthorizationFields,
     {
@@ -94,21 +97,53 @@ where
     }
 }
 
+/// Parameters used to construct a device authorization request.
+struct DeviceAuthorizationRequestParameters<'a> {
+    auth_type: &'a AuthType,
+    client_id: &'a ClientId,
+    client_secret: Option<&'a ClientSecret>,
+    extra_params: Vec<(Cow<'a, str>, Cow<'a, str>)>,
+    scopes: Vec<Cow<'a, Scope>>,
+    device_authorization_url: &'a DeviceAuthorizationUrl,
+}
+
 /// The request for a set of verification codes from the authorization server.
 ///
 /// See <https://tools.ietf.org/html/rfc8628#section-3.1>.
-#[derive(Debug)]
 pub struct DeviceAuthorizationRequest<'a, TE>
 where
     TE: ErrorResponse,
 {
-    pub(crate) auth_type: &'a AuthType,
-    pub(crate) client_id: &'a ClientId,
-    pub(crate) client_secret: Option<&'a ClientSecret>,
-    pub(crate) extra_params: Vec<(Cow<'a, str>, Cow<'a, str>)>,
-    pub(crate) scopes: Vec<Cow<'a, Scope>>,
-    pub(crate) device_authorization_url: &'a DeviceAuthorizationUrl,
-    pub(crate) _phantom: PhantomData<TE>,
+    parameters: DeviceAuthorizationRequestParameters<'a>,
+    time_fn: Arc<dyn Fn() -> Timestamp + Send + Sync + 'a>,
+    _phantom: PhantomData<TE>,
+}
+
+impl<TE> Debug for DeviceAuthorizationRequest<'_, TE>
+where
+    TE: ErrorResponse,
+{
+    fn fmt(&self, f: &mut Formatter<'_>) -> Result<(), FormatterError> {
+        // Destructure the parameters so that any new fields must be handled here.
+        let DeviceAuthorizationRequestParameters {
+            auth_type,
+            client_id,
+            client_secret,
+            extra_params,
+            scopes,
+            device_authorization_url,
+        } = &self.parameters;
+
+        // `time_fn` doesn't implement `Debug`.
+        f.debug_struct("DeviceAuthorizationRequest")
+            .field("auth_type", auth_type)
+            .field("client_id", client_id)
+            .field("client_secret", client_secret)
+            .field("extra_params", extra_params)
+            .field("scopes", scopes)
+            .field("device_authorization_url", device_authorization_url)
+            .finish_non_exhaustive()
+    }
 }
 
 impl<'a, TE> DeviceAuthorizationRequest<'a, TE>
@@ -133,13 +168,15 @@ where
         N: Into<Cow<'a, str>>,
         V: Into<Cow<'a, str>>,
     {
-        self.extra_params.push((name.into(), value.into()));
+        self.parameters
+            .extra_params
+            .push((name.into(), value.into()));
         self
     }
 
     /// Appends a new scope to the token request.
     pub fn add_scope(mut self, scope: Scope) -> Self {
-        self.scopes.push(Cow::Owned(scope));
+        self.parameters.scopes.push(Cow::Owned(scope));
         self
     }
 
@@ -148,22 +185,37 @@ where
     where
         I: IntoIterator<Item = Scope>,
     {
-        self.scopes.extend(scopes.into_iter().map(Cow::Owned));
+        self.parameters
+            .scopes
+            .extend(scopes.into_iter().map(Cow::Owned));
         self
     }
 
-    fn prepare_request<RE>(self) -> Result<HttpRequest, RequestTokenError<RE, TE>>
+    /// Specifies a function for returning the current time.
+    ///
+    /// This function is used to record when the device authorization response is received, which
+    /// determines when the device code expires. It should use the same clock as the function passed
+    /// to [`DeviceAccessTokenRequest::set_time_fn`], if any.
+    pub fn set_time_fn<T>(mut self, time_fn: T) -> Self
+    where
+        T: Fn() -> Timestamp + Send + Sync + 'a,
+    {
+        self.time_fn = Arc::new(time_fn);
+        self
+    }
+
+    fn prepare_request<RE>(&self) -> Result<HttpRequest, RequestTokenError<RE, TE>>
     where
         RE: Error + 'static,
     {
         endpoint_request(
-            self.auth_type,
-            self.client_id,
-            self.client_secret,
-            &self.extra_params,
+            self.parameters.auth_type,
+            self.parameters.client_id,
+            self.parameters.client_secret,
+            &self.parameters.extra_params,
             None,
-            Some(&self.scopes),
-            self.device_authorization_url.url(),
+            Some(&self.parameters.scopes),
+            self.parameters.device_authorization_url.url(),
             vec![],
         )
         .map_err(|err| RequestTokenError::Other(format!("failed to prepare request: {err}")))
@@ -178,7 +230,10 @@ where
         C: SyncHttpClient,
         EF: ExtraDeviceAuthorizationFields,
     {
-        endpoint_response(http_client.call(self.prepare_request()?)?)
+        Ok(DeviceAuthorizationResponse {
+            parameters: endpoint_response(http_client.call(self.prepare_request()?)?)?,
+            received_at: (*self.time_fn)(),
+        })
     }
 
     /// Asynchronously sends the request to the authorization server and returns a Future.
@@ -196,7 +251,12 @@ where
         C: AsyncHttpClient<'c>,
         EF: ExtraDeviceAuthorizationFields,
     {
-        Box::pin(async move { endpoint_response(http_client.call(self.prepare_request()?).await?) })
+        Box::pin(async move {
+            Ok(DeviceAuthorizationResponse {
+                parameters: endpoint_response(http_client.call(self.prepare_request()?).await?)?,
+                received_at: (*self.time_fn)(),
+            })
+        })
     }
 }
 
@@ -204,7 +264,7 @@ where
 ///
 /// See <https://tools.ietf.org/html/rfc8628#section-3.4>.
 #[derive(Clone)]
-pub struct DeviceAccessTokenRequest<'a, 'b, TR, EF>
+pub struct DeviceAccessTokenRequest<'a, TR, EF>
 where
     TR: TokenResponse,
     EF: ExtraDeviceAuthorizationFields,
@@ -215,12 +275,12 @@ where
     pub(crate) extra_params: Vec<(Cow<'a, str>, Cow<'a, str>)>,
     pub(crate) token_url: &'a TokenUrl,
     pub(crate) dev_auth_resp: &'a DeviceAuthorizationResponse<EF>,
-    pub(crate) time_fn: Arc<dyn Fn() -> Timestamp + Send + Sync + 'b>,
+    pub(crate) time_fn: Arc<dyn Fn() -> Timestamp + Send + Sync + 'a>,
     pub(crate) max_backoff_interval: Option<Duration>,
     pub(crate) _phantom: PhantomData<(TR, EF)>,
 }
 
-impl<'a, TR, EF> DeviceAccessTokenRequest<'a, '_, TR, EF>
+impl<'a, TR, EF> DeviceAccessTokenRequest<'a, TR, EF>
 where
     TR: TokenResponse,
     EF: ExtraDeviceAuthorizationFields,
@@ -249,22 +309,14 @@ where
 
     /// Specifies a function for returning the current time.
     ///
-    /// This function is used while polling the authorization server.
-    pub fn set_time_fn<'t, T>(self, time_fn: T) -> DeviceAccessTokenRequest<'a, 't, TR, EF>
+    /// This function is used while polling the authorization server. It should use the same clock
+    /// as the function passed to [`DeviceAuthorizationRequest::set_time_fn`], if any.
+    pub fn set_time_fn<T>(mut self, time_fn: T) -> Self
     where
-        T: Fn() -> Timestamp + Send + Sync + 't,
+        T: Fn() -> Timestamp + Send + Sync + 'a,
     {
-        DeviceAccessTokenRequest {
-            auth_type: self.auth_type,
-            client_id: self.client_id,
-            client_secret: self.client_secret,
-            extra_params: self.extra_params,
-            token_url: self.token_url,
-            dev_auth_resp: self.dev_auth_resp,
-            time_fn: Arc::new(time_fn),
-            max_backoff_interval: self.max_backoff_interval,
-            _phantom: PhantomData,
-        }
+        self.time_fn = Arc::new(time_fn);
+        self
     }
 
     /// Sets the upper limit of the sleep interval to use for polling the token endpoint when the
@@ -276,6 +328,11 @@ where
 
     /// Synchronously polls the authorization server for a response, waiting
     /// using a user defined sleep function.
+    ///
+    /// Polling continues until the device code expires, as determined by
+    /// [`DeviceAuthorizationResponse::expires_in`] and the time at which that response was
+    /// received. If `timeout` is specified, polling stops earlier if that amount of time has
+    /// elapsed since polling started.
     pub fn request<C, S>(
         self,
         http_client: &C,
@@ -315,7 +372,13 @@ where
         }
     }
 
-    /// Asynchronously sends the request to the authorization server and awaits a response.
+    /// Asynchronously polls the authorization server for a response, waiting
+    /// using a user defined sleep function.
+    ///
+    /// Polling continues until the device code expires, as determined by
+    /// [`DeviceAuthorizationResponse::expires_in`] and the time at which that response was
+    /// received. If `timeout` is specified, polling stops earlier if that amount of time has
+    /// elapsed since polling started.
     pub fn request_async<'c, C, S, SF>(
         self,
         http_client: &'c C,
@@ -443,16 +506,27 @@ where
     }
 
     fn compute_timeout(&self, timeout: Option<Duration>) -> Timestamp {
-        // Calculate the request timeout - if the user specified a timeout,
-        // use that, otherwise use the value given by the device authorization
-        // response.
-        let timeout_dur = timeout.unwrap_or_else(|| self.dev_auth_resp.expires_in());
+        // RFC 8628 doesn't limit `expires_in`, so use the latest supported time if the result is
+        // too large to represent.
+        fn add(start: Timestamp, dur: Duration) -> Timestamp {
+            jiff::SignedDuration::try_from(dur)
+                .and_then(|dur| start.checked_add(dur))
+                .unwrap_or(Timestamp::MAX)
+        }
 
-        // Calculate the time at which the request times out. RFC 8628 doesn't limit `expires_in`,
-        // so use the latest supported time if the timeout is too large to represent.
-        jiff::SignedDuration::try_from(timeout_dur)
-            .and_then(|dur| (*self.time_fn)().checked_add(dur))
-            .unwrap_or(Timestamp::MAX)
+        // The device code's lifetime starts when the response was issued (see RFC 8628, Section
+        // 3.2), which we approximate as the time it was received.
+        let expires_at = add(
+            self.dev_auth_resp.received_at,
+            self.dev_auth_resp.expires_in(),
+        );
+
+        // If the user specified a timeout, it starts now. There's no point in polling after the
+        // device code has expired, so use whichever comes first.
+        match timeout {
+            Some(timeout) => expires_at.min(add((*self.time_fn)(), timeout)),
+            None => expires_at,
+        }
     }
 }
 
@@ -502,9 +576,11 @@ pub trait ExtraDeviceAuthorizationFields: DeserializeOwned + Debug + Serialize {
 pub struct EmptyExtraDeviceAuthorizationFields {}
 impl ExtraDeviceAuthorizationFields for EmptyExtraDeviceAuthorizationFields {}
 
-/// Standard OAuth2 device authorization response.
-#[derive(Clone, Debug, Deserialize, Serialize)]
-pub struct DeviceAuthorizationResponse<EF>
+/// Parameters returned by the server in a device authorization response.
+///
+/// See <https://tools.ietf.org/html/rfc8628#section-3.2>.
+#[derive(Clone, Deserialize, Serialize)]
+struct DeviceAuthorizationResponseParameters<EF>
 where
     EF: ExtraDeviceAuthorizationFields,
 {
@@ -545,49 +621,207 @@ where
     extra_fields: EF,
 }
 
+/// Standard OAuth2 device authorization response.
+///
+/// This type serializes to the format returned by the server, which doesn't include the time at
+/// which the response was received. Since that time is needed to determine when the device code
+/// expires, this type doesn't implement [`Deserialize`]. To save a response and restore it later,
+/// store [`received_at`](Self::received_at) alongside the serialized response, and pass both to
+/// [`from_json`](Self::from_json).
+#[derive(Clone)]
+pub struct DeviceAuthorizationResponse<EF>
+where
+    EF: ExtraDeviceAuthorizationFields,
+{
+    /// The parameters returned by the server.
+    parameters: DeviceAuthorizationResponseParameters<EF>,
+
+    /// The time at which this response was received, from which `expires_in` is measured.
+    received_at: Timestamp,
+}
+
+impl<EF> Debug for DeviceAuthorizationResponse<EF>
+where
+    EF: ExtraDeviceAuthorizationFields,
+{
+    fn fmt(&self, f: &mut Formatter<'_>) -> Result<(), FormatterError> {
+        // Destructure the response so that any new fields must be handled here.
+        let Self {
+            parameters:
+                DeviceAuthorizationResponseParameters {
+                    device_code,
+                    user_code,
+                    verification_uri,
+                    verification_uri_complete,
+                    expires_in,
+                    interval,
+                    extra_fields,
+                },
+            received_at,
+        } = self;
+
+        f.debug_struct("DeviceAuthorizationResponse")
+            .field("device_code", device_code)
+            .field("user_code", user_code)
+            .field("verification_uri", verification_uri)
+            .field("verification_uri_complete", verification_uri_complete)
+            .field("expires_in", expires_in)
+            .field("interval", interval)
+            .field("extra_fields", extra_fields)
+            .field("received_at", received_at)
+            .finish()
+    }
+}
+
+impl<EF> Serialize for DeviceAuthorizationResponse<EF>
+where
+    EF: ExtraDeviceAuthorizationFields,
+{
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: Serializer,
+    {
+        self.parameters.serialize(serializer)
+    }
+}
+
 impl<EF> DeviceAuthorizationResponse<EF>
 where
     EF: ExtraDeviceAuthorizationFields,
 {
+    /// Instantiate a new OAuth2 device authorization response.
+    ///
+    /// The `expires_in` lifetime is measured from `received_at`, which servers should set to the
+    /// current time.
+    ///
+    /// The `interval` field is initially set to 5 seconds, which is the default defined in
+    /// [Section 3.2 of RFC 8628](https://tools.ietf.org/html/rfc8628#section-3.2).
+    pub fn new(
+        device_code: DeviceCode,
+        user_code: UserCode,
+        verification_uri: EndUserVerificationUrl,
+        expires_in: Duration,
+        received_at: Timestamp,
+        extra_fields: EF,
+    ) -> Self {
+        Self {
+            parameters: DeviceAuthorizationResponseParameters {
+                device_code,
+                user_code,
+                verification_uri,
+                verification_uri_complete: None,
+                expires_in: expires_in.as_secs(),
+                interval: default_devicecode_interval(),
+                extra_fields,
+            },
+            received_at,
+        }
+    }
+
+    /// Deserialize a device authorization response from the JSON format returned by the server.
+    ///
+    /// The `expires_in` lifetime is measured from `received_at`. When restoring a saved response,
+    /// this should be its original [`received_at`](Self::received_at) time.
+    pub fn from_json(
+        json: &[u8],
+        received_at: Timestamp,
+    ) -> Result<Self, serde_path_to_error::Error<serde_json::Error>> {
+        Ok(Self {
+            parameters: deserialize_json(json)?,
+            received_at,
+        })
+    }
+
     /// The device verification code.
     pub fn device_code(&self) -> &DeviceCode {
-        &self.device_code
+        &self.parameters.device_code
+    }
+
+    /// Set the `device_code` field.
+    pub fn set_device_code(&mut self, device_code: DeviceCode) {
+        self.parameters.device_code = device_code;
     }
 
     /// The end-user verification code.
     pub fn user_code(&self) -> &UserCode {
-        &self.user_code
+        &self.parameters.user_code
+    }
+
+    /// Set the `user_code` field.
+    pub fn set_user_code(&mut self, user_code: UserCode) {
+        self.parameters.user_code = user_code;
     }
 
     /// The end-user verification URI on the authorization The URI should be
     /// short and easy to remember as end users will be asked to manually type
     /// it into their user agent.
     pub fn verification_uri(&self) -> &EndUserVerificationUrl {
-        &self.verification_uri
+        &self.parameters.verification_uri
+    }
+
+    /// Set the `verification_uri` field.
+    pub fn set_verification_uri(&mut self, verification_uri: EndUserVerificationUrl) {
+        self.parameters.verification_uri = verification_uri;
     }
 
     /// A verification URI that includes the "user_code" (or other information
     /// with the same function as the "user_code"), which is designed for
     /// non-textual transmission.
     pub fn verification_uri_complete(&self) -> Option<&VerificationUriComplete> {
-        self.verification_uri_complete.as_ref()
+        self.parameters.verification_uri_complete.as_ref()
+    }
+
+    /// Set the `verification_uri_complete` field.
+    pub fn set_verification_uri_complete(
+        &mut self,
+        verification_uri_complete: Option<VerificationUriComplete>,
+    ) {
+        self.parameters.verification_uri_complete = verification_uri_complete;
     }
 
     /// The lifetime in seconds of the "device_code" and "user_code".
     pub fn expires_in(&self) -> Duration {
-        Duration::from_secs(self.expires_in)
+        Duration::from_secs(self.parameters.expires_in)
+    }
+
+    /// Set the `expires_in` field.
+    pub fn set_expires_in(&mut self, expires_in: Duration) {
+        self.parameters.expires_in = expires_in.as_secs();
     }
 
     /// The minimum amount of time in seconds that the client SHOULD wait
     /// between polling requests to the token endpoint.  If no value is
     /// provided, clients MUST use 5 as the default.
     pub fn interval(&self) -> Duration {
-        Duration::from_secs(self.interval)
+        Duration::from_secs(self.parameters.interval)
+    }
+
+    /// Set the `interval` field.
+    pub fn set_interval(&mut self, interval: Duration) {
+        self.parameters.interval = interval.as_secs();
+    }
+
+    /// The time at which this response was received, from which
+    /// [`expires_in`](Self::expires_in) is measured.
+    ///
+    /// This time is recorded by the client and isn't included in the serialized response.
+    pub fn received_at(&self) -> Timestamp {
+        self.received_at
+    }
+
+    /// Set the time at which this response was received.
+    pub fn set_received_at(&mut self, received_at: Timestamp) {
+        self.received_at = received_at;
     }
 
     /// Any extra fields returned on the response.
     pub fn extra_fields(&self) -> &EF {
-        &self.extra_fields
+        &self.parameters.extra_fields
+    }
+
+    /// Set the extra fields returned on the response.
+    pub fn set_extra_fields(&mut self, extra_fields: EF) {
+        self.parameters.extra_fields = extra_fields;
     }
 }
 
@@ -695,19 +929,23 @@ where
 
 #[cfg(test)]
 mod tests {
-    use crate::basic::BasicTokenType;
-    use crate::devicecode::default_devicecode_interval;
+    use crate::basic::{BasicErrorResponse, BasicTokenResponse, BasicTokenType};
+    use crate::devicecode::{default_devicecode_interval, DeviceAuthorizationResponseParameters};
     use crate::tests::{mock_http_client, mock_http_client_success_fail, new_client};
     use crate::{
-        DeviceAuthorizationResponse, DeviceAuthorizationUrl, DeviceCodeErrorResponse,
-        DeviceCodeErrorResponseType, EmptyExtraDeviceAuthorizationFields, RequestTokenError, Scope,
-        StandardDeviceAuthorizationResponse, TokenResponse, TokenUrl,
+        DeviceAccessTokenRequest, DeviceAuthorizationRequest, DeviceAuthorizationResponse,
+        DeviceAuthorizationUrl, DeviceCode, DeviceCodeErrorResponse, DeviceCodeErrorResponseType,
+        EmptyExtraDeviceAuthorizationFields, EndUserVerificationUrl,
+        ExtraDeviceAuthorizationFields, HttpResponse, RequestTokenError, Scope,
+        StandardDeviceAuthorizationResponse, TokenResponse, TokenUrl, UserCode,
+        VerificationUriComplete,
     };
 
     use http::header::{ACCEPT, AUTHORIZATION, CONTENT_TYPE};
     use http::{HeaderValue, Response, StatusCode};
     use jiff::Timestamp;
 
+    use std::sync::Mutex;
     use std::time::Duration;
 
     fn new_device_auth_details(expires_in: u32) -> StandardDeviceAuthorizationResponse {
@@ -730,6 +968,7 @@ mod tests {
             .exchange_device_code()
             .add_extra_param("foo", "bar")
             .add_scope(Scope::new("openid".to_string()))
+            .set_time_fn(mock_time_fn())
             .request(&mock_http_client(
                 vec![
                     (ACCEPT, "application/json"),
@@ -916,29 +1155,41 @@ mod tests {
                 // Too large for `SignedDuration`.
                 (u64::MAX, Timestamp::MAX),
             ] {
-                let details: StandardDeviceAuthorizationResponse =
-                    serde_json::from_value(serde_json::json!({
+                let details = StandardDeviceAuthorizationResponse {
+                    parameters: serde_json::from_value(serde_json::json!({
                         "device_code": "12345",
                         "verification_uri": "https://verify/here",
                         "user_code": "abcde",
                         "expires_in": expires_in,
                     }))
-                    .unwrap();
-                let request = client
-                    .exchange_device_access_token(&details)
-                    .set_time_fn(|| now);
-                assert_eq!(expected, request.compute_timeout(None));
-                assert_eq!(
-                    expected,
-                    request.compute_timeout(Some(Duration::from_secs(expires_in)))
-                );
+                    .unwrap(),
+                    received_at: now,
+                };
+                {
+                    let request = client
+                        .exchange_device_access_token(&details)
+                        .set_time_fn(|| now);
+                    assert_eq!(expected, request.compute_timeout(None));
+                }
+
+                {
+                    // Explicit timeouts should be handled the same way.
+                    let mut details = details.clone();
+                    details.set_expires_in(Duration::MAX);
+                    let request = client
+                        .exchange_device_access_token(&details)
+                        .set_time_fn(|| now);
+                    assert_eq!(
+                        expected,
+                        request.compute_timeout(Some(Duration::from_secs(expires_in)))
+                    );
+                }
             }
         }
     }
 
     #[test]
     fn test_device_token_fractional_timeout() {
-        let details = new_device_auth_details(20);
         let client =
             new_client().set_token_uri(TokenUrl::new("https://token/here".to_string()).unwrap());
 
@@ -953,6 +1204,8 @@ mod tests {
                 Timestamp::new(0, 500_000_000).unwrap(),
             ),
         ] {
+            let mut details = new_device_auth_details(20);
+            details.set_received_at(start);
             let request = client
                 .exchange_device_access_token(&details)
                 .set_time_fn(|| start);
@@ -961,6 +1214,324 @@ mod tests {
                 request.compute_timeout(Some(Duration::from_millis(1500)))
             );
         }
+    }
+
+    #[test]
+    fn test_device_token_timeout_starts_at_response() {
+        fn at(secs: i64) -> Timestamp {
+            Timestamp::from_second(secs).unwrap()
+        }
+
+        // The response is received at time 0.
+        let details = new_device_auth_details(1200);
+        let client =
+            new_client().set_token_uri(TokenUrl::new("https://token/here".to_string()).unwrap());
+
+        // Polling starts 5 minutes later.
+        let request = client
+            .exchange_device_access_token(&details)
+            .set_time_fn(|| at(300));
+        assert_eq!(at(1200), request.compute_timeout(None));
+        // Explicit timeouts are relative to the start of polling, but don't extend past the device
+        // code's expiration.
+        for (timeout, expected) in [(60, 360), (899, 1199), (900, 1200), (901, 1200)] {
+            assert_eq!(
+                at(expected),
+                request.compute_timeout(Some(Duration::from_secs(timeout))),
+                "{timeout}"
+            );
+        }
+        assert_eq!(at(1200), request.compute_timeout(Some(Duration::MAX)));
+    }
+
+    #[test]
+    fn test_device_auth_response_new() {
+        let received_at = Timestamp::from_second(42).unwrap();
+        let mut response = StandardDeviceAuthorizationResponse::new(
+            DeviceCode::new("12345".to_string()),
+            UserCode::new("abcde".to_string()),
+            EndUserVerificationUrl::new("https://verify/here".to_string()).unwrap(),
+            Duration::from_secs(300),
+            received_at,
+            EmptyExtraDeviceAuthorizationFields {},
+        );
+        assert_eq!(received_at, response.received_at());
+        assert_eq!(
+            serde_json::json!({
+                "device_code": "12345",
+                "user_code": "abcde",
+                "verification_uri": "https://verify/here",
+                "expires_in": 300,
+                "interval": 5,
+            }),
+            serde_json::to_value(&response).unwrap()
+        );
+
+        // The device code's expiration is measured from the specified time.
+        let client =
+            new_client().set_token_uri(TokenUrl::new("https://token/here".to_string()).unwrap());
+        assert_eq!(
+            Timestamp::from_second(342).unwrap(),
+            client
+                .exchange_device_access_token(&response)
+                .set_time_fn(|| Timestamp::from_second(100).unwrap())
+                .compute_timeout(None)
+        );
+
+        response.set_device_code(DeviceCode::new("67890".to_string()));
+        response.set_user_code(UserCode::new("fghij".to_string()));
+        response.set_verification_uri(
+            EndUserVerificationUrl::new("https://verify/there".to_string()).unwrap(),
+        );
+        response.set_verification_uri_complete(Some(VerificationUriComplete::new(
+            "https://verify/there?fghij".to_string(),
+        )));
+        response.set_expires_in(Duration::from_secs(600));
+        response.set_interval(Duration::from_secs(10));
+        response.set_received_at(Timestamp::UNIX_EPOCH);
+        response.set_extra_fields(EmptyExtraDeviceAuthorizationFields {});
+        assert_eq!(Timestamp::UNIX_EPOCH, response.received_at());
+        assert_eq!(
+            serde_json::json!({
+                "device_code": "67890",
+                "user_code": "fghij",
+                "verification_uri": "https://verify/there",
+                "verification_uri_complete": "https://verify/there?fghij",
+                "expires_in": 600,
+                "interval": 10,
+            }),
+            serde_json::to_value(&response).unwrap()
+        );
+    }
+
+    #[test]
+    fn test_device_auth_response_serialize() {
+        #[derive(Debug, serde::Deserialize, serde::Serialize)]
+        struct ExtraFields {
+            foo: String,
+        }
+        impl ExtraDeviceAuthorizationFields for ExtraFields {}
+
+        // The serialized form should match the server's format.
+        for expected in [
+            serde_json::json!({
+                "device_code": "12345",
+                "user_code": "abcde",
+                "verification_uri": "https://verify/here",
+                "verification_uri_complete": "https://verify/here?abcde",
+                "expires_in": 300,
+                "interval": 10,
+                "foo": "bar",
+            }),
+            serde_json::json!({
+                "device_code": "12345",
+                "user_code": "abcde",
+                "verification_uri": "https://verify/here",
+                "expires_in": 300,
+                "interval": 5,
+                "foo": "bar",
+            }),
+        ] {
+            let response = DeviceAuthorizationResponse::<ExtraFields> {
+                parameters: serde_json::from_value(expected.clone()).unwrap(),
+                received_at: Timestamp::UNIX_EPOCH,
+            };
+            assert_eq!(expected, serde_json::to_value(&response).unwrap());
+        }
+    }
+
+    #[test]
+    fn test_device_token_expired_before_polling() {
+        let details = new_device_auth_details(1200);
+        let client =
+            new_client().set_token_uri(TokenUrl::new("https://token/here".to_string()).unwrap());
+
+        for timeout in [None, Some(Duration::from_secs(60))] {
+            let result = client
+                .exchange_device_access_token(&details)
+                .set_time_fn(|| Timestamp::from_second(1201).unwrap())
+                .request(
+                    &|_| -> Result<HttpResponse, std::io::Error> {
+                        unreachable!("an expired device code shouldn't be sent to the server")
+                    },
+                    mock_sleep_fn,
+                    timeout,
+                );
+            match result {
+                Err(RequestTokenError::ServerResponse(err)) => {
+                    assert_eq!(&DeviceCodeErrorResponseType::ExpiredToken, err.error())
+                }
+                other => unreachable!("unexpected result: {other:?}"),
+            }
+        }
+    }
+
+    #[test]
+    fn test_device_auth_request_debug() {
+        let client = new_client().set_device_authorization_url(
+            DeviceAuthorizationUrl::new("https://deviceauth/here".to_string()).unwrap(),
+        );
+        let request = client
+            .exchange_device_code()
+            .add_extra_param("foo", "bar")
+            .add_scope(Scope::new("read".to_string()));
+        assert_eq!(
+            "DeviceAuthorizationRequest { \
+                auth_type: BasicAuth, \
+                client_id: ClientId(\"aaa\"), \
+                client_secret: Some(ClientSecret([redacted])), \
+                extra_params: [(\"foo\", \"bar\")], \
+                scopes: [Scope(\"read\")], \
+                device_authorization_url: DeviceAuthorizationUrl(\"https://deviceauth/here\"), \
+                .. }",
+            format!("{request:?}")
+        );
+    }
+
+    #[test]
+    fn test_device_auth_response_from_json() {
+        let received_at = Timestamp::from_second(42).unwrap();
+        let from_json = |json: &str| {
+            StandardDeviceAuthorizationResponse::from_json(json.as_bytes(), received_at)
+        };
+
+        let response = from_json(
+            r#"{
+                "device_code": "12345",
+                "user_code": "abcde",
+                "verification_url": "https://verify/here",
+                "expires_in": 300
+            }
+            "#,
+        )
+        .unwrap();
+        assert_eq!("12345", response.device_code().secret());
+        assert_eq!("https://verify/here", response.verification_uri().as_str());
+        assert_eq!(Duration::from_secs(5), response.interval());
+
+        // Saved responses should have the same expiration once restored.
+        let json = serde_json::to_string(&response).unwrap();
+        let restored =
+            StandardDeviceAuthorizationResponse::from_json(json.as_bytes(), response.received_at())
+                .unwrap();
+        assert_eq!(json, serde_json::to_string(&restored).unwrap());
+        let client =
+            new_client().set_token_uri(TokenUrl::new("https://token/here".to_string()).unwrap());
+        assert_eq!(
+            Timestamp::from_second(342).unwrap(),
+            client
+                .exchange_device_access_token(&restored)
+                .set_time_fn(|| Timestamp::from_second(100).unwrap())
+                .compute_timeout(None)
+        );
+
+        // Errors should include the path of the invalid field.
+        let err = from_json(&json.replace("300", "true")).unwrap_err();
+        assert_eq!("expires_in", err.path().to_string());
+    }
+
+    #[test]
+    fn test_device_auth_response_debug() {
+        let details = StandardDeviceAuthorizationResponse {
+            parameters: serde_json::from_value(serde_json::json!({
+                "device_code": "12345",
+                "verification_uri": "https://verify/here",
+                "verification_uri_complete": "https://verify/here?abcde",
+                "user_code": "abcde",
+                "expires_in": 300,
+            }))
+            .unwrap(),
+            received_at: Timestamp::UNIX_EPOCH,
+        };
+        assert_eq!(
+            "DeviceAuthorizationResponse { \
+                device_code: DeviceCode([redacted]), \
+                user_code: UserCode([redacted]), \
+                verification_uri: EndUserVerificationUrl(\"https://verify/here\"), \
+                verification_uri_complete: Some(VerificationUriComplete([redacted])), \
+                expires_in: 300, \
+                interval: 5, \
+                extra_fields: EmptyExtraDeviceAuthorizationFields, \
+                received_at: 1970-01-01T00:00:00Z }",
+            format!("{details:?}")
+        );
+    }
+
+    #[tokio::test]
+    async fn test_device_auth_async_response_time() {
+        let received_at = Timestamp::from_second(42).unwrap();
+        let details: StandardDeviceAuthorizationResponse = new_client()
+            .set_device_authorization_url(
+                DeviceAuthorizationUrl::new("https://deviceauth/here".to_string()).unwrap(),
+            )
+            .exchange_device_code()
+            .set_time_fn(|| received_at)
+            .request_async(&|_| async {
+                let body = r#"{
+                    "device_code": "12345",
+                    "verification_uri": "https://verify/here",
+                    "user_code": "abcde",
+                    "expires_in": 300
+                }"#;
+                Ok::<_, std::io::Error>(Response::new(body.as_bytes().to_vec()))
+            })
+            .await
+            .unwrap();
+        assert_eq!(received_at, details.received_at);
+    }
+
+    // The following tests ensure that the clock doesn't need to live as long as the `Client`. Each
+    // helper function receives a request whose lifetime necessarily outlives the function's local
+    // variables, so these tests only compile if that lifetime can be shortened to the clock's.
+
+    #[test]
+    fn test_device_auth_request_short_lived_clock() {
+        fn send(
+            request: DeviceAuthorizationRequest<'_, BasicErrorResponse>,
+        ) -> StandardDeviceAuthorizationResponse {
+            let clock = Mutex::new(IncreasingTime::new());
+            request
+                .set_time_fn(|| clock.lock().unwrap().next())
+                .request(&|_| -> Result<HttpResponse, std::io::Error> {
+                    let body = r#"{
+                        "device_code": "12345",
+                        "verification_uri": "https://verify/here",
+                        "user_code": "abcde",
+                        "expires_in": 300
+                    }"#;
+                    Ok(Response::new(body.as_bytes().to_vec()))
+                })
+                .unwrap()
+        }
+
+        let client = new_client().set_device_authorization_url(
+            DeviceAuthorizationUrl::new("https://deviceauth/here".to_string()).unwrap(),
+        );
+        let details = send(client.exchange_device_code());
+        assert_eq!(Timestamp::UNIX_EPOCH, details.received_at());
+    }
+
+    #[test]
+    fn test_device_token_request_short_lived_clock() {
+        fn compute_timeout(
+            request: DeviceAccessTokenRequest<
+                '_,
+                BasicTokenResponse,
+                EmptyExtraDeviceAuthorizationFields,
+            >,
+        ) -> Timestamp {
+            let clock = Mutex::new(IncreasingTime::new());
+            let request_with_clock = request.set_time_fn(|| clock.lock().unwrap().next());
+            request_with_clock.compute_timeout(Some(Duration::from_secs(60)))
+        }
+
+        let client =
+            new_client().set_token_uri(TokenUrl::new("https://token/here".to_string()).unwrap());
+        let details = new_device_auth_details(1200);
+        assert_eq!(
+            Timestamp::from_second(60).unwrap(),
+            compute_timeout(client.exchange_device_access_token(&details))
+        );
     }
 
     struct IncreasingTime {
@@ -979,7 +1550,7 @@ mod tests {
 
     /// Creates a time function that increments by one second each time.
     fn mock_time_fn() -> impl Fn() -> Timestamp + Send + Sync {
-        let timer = std::sync::Mutex::new(IncreasingTime::new());
+        let timer = Mutex::new(IncreasingTime::new());
         move || timer.lock().unwrap().next()
     }
 
@@ -1216,7 +1787,7 @@ mod tests {
 
     #[test]
     fn test_device_auth_response_default_interval() {
-        let response: DeviceAuthorizationResponse<EmptyExtraDeviceAuthorizationFields> =
+        let response: DeviceAuthorizationResponseParameters<EmptyExtraDeviceAuthorizationFields> =
             serde_json::from_str(
                 r#"{
                     "device_code": "12345",
@@ -1232,7 +1803,7 @@ mod tests {
 
     #[test]
     fn test_device_auth_response_non_default_interval() {
-        let response: DeviceAuthorizationResponse<EmptyExtraDeviceAuthorizationFields> =
+        let response: DeviceAuthorizationResponseParameters<EmptyExtraDeviceAuthorizationFields> =
             serde_json::from_str(
                 r#"{
                     "device_code": "12345",
@@ -1249,7 +1820,7 @@ mod tests {
 
     #[test]
     fn test_device_auth_response_null_interval() {
-        let response: DeviceAuthorizationResponse<EmptyExtraDeviceAuthorizationFields> =
+        let response: DeviceAuthorizationResponseParameters<EmptyExtraDeviceAuthorizationFields> =
             serde_json::from_str(
                 r#"{
                     "device_code": "12345",

@@ -186,6 +186,16 @@ fn urlencode_params(params: &[(&str, &str)]) -> String {
     encoded
 }
 
+/// Deserializes JSON returned by an endpoint, including the path of any invalid field in errors.
+pub(crate) fn deserialize_json<T>(
+    json: &[u8],
+) -> Result<T, serde_path_to_error::Error<serde_json::Error>>
+where
+    T: DeserializeOwned,
+{
+    serde_path_to_error::deserialize(&mut serde_json::Deserializer::from_slice(json))
+}
+
 pub(crate) fn endpoint_response<RE, TE, DO>(
     http_response: HttpResponse,
 ) -> Result<DO, RequestTokenError<RE, TE>>
@@ -201,8 +211,7 @@ where
     check_response_body(&http_response)?;
 
     let response_body = http_response.body().as_slice();
-    serde_path_to_error::deserialize(&mut serde_json::Deserializer::from_slice(response_body))
-        .map_err(|e| RequestTokenError::Parse(e, response_body.to_vec()))
+    deserialize_json(response_body).map_err(|e| RequestTokenError::Parse(e, response_body.to_vec()))
 }
 
 pub(crate) fn endpoint_response_status_only<RE, TE>(
@@ -229,9 +238,7 @@ where
                 "server returned empty error response".to_string(),
             ))
         } else {
-            let error = match serde_path_to_error::deserialize::<_, TE>(
-                &mut serde_json::Deserializer::from_slice(reason),
-            ) {
+            let error = match deserialize_json::<TE>(reason) {
                 Ok(error) => RequestTokenError::ServerResponse(error),
                 Err(error) => RequestTokenError::Parse(error, reason.to_vec()),
             };

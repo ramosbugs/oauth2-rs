@@ -114,8 +114,9 @@
 //! determine the current time will **panic at runtime**. This affects:
 //!  * Applications that call [`jiff::Timestamp::now`], such as to check whether a token has expired
 //!    using [`TokenIntrospectionResponse::exp`].
-//!  * The [device authorization flow](#device-authorization-flow), unless a custom time function is
-//!    provided via [`DeviceAccessTokenRequest::set_time_fn`].
+//!  * The [device authorization flow](#device-authorization-flow), unless custom time functions are
+//!    provided via both [`DeviceAuthorizationRequest::set_time_fn`] and
+//!    [`DeviceAccessTokenRequest::set_time_fn`].
 //!
 //! # Comparing secrets securely
 //!

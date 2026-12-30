@@ -819,7 +819,7 @@ where
     pub fn exchange_device_access_token<'a, EF>(
         &'a self,
         auth_response: &'a DeviceAuthorizationResponse<EF>,
-    ) -> DeviceAccessTokenRequest<'a, 'static, TR, EF>
+    ) -> DeviceAccessTokenRequest<'a, TR, EF>
     where
         EF: ExtraDeviceAuthorizationFields,
     {
@@ -931,7 +931,7 @@ where
     pub fn exchange_device_access_token<'a, EF>(
         &'a self,
         auth_response: &'a DeviceAuthorizationResponse<EF>,
-    ) -> Result<DeviceAccessTokenRequest<'a, 'static, TR, EF>, ConfigurationError>
+    ) -> Result<DeviceAccessTokenRequest<'a, TR, EF>, ConfigurationError>
     where
         EF: ExtraDeviceAuthorizationFields,
     {

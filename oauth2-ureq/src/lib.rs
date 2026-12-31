@@ -66,9 +66,20 @@
 //! # Ok(())
 //! # }
 //! ```
+//!
+//! ## Response Size Limit
+//!
+//! To prevent a malicious server from exhausting the client's memory, response bodies larger than
+//! [`DEFAULT_MAX_RESPONSE_BYTES`] (1 MiB) are rejected with an error. Use
+//! [`UreqClient::with_max_response_bytes`] to change this limit.
 
 use oauth2::{http, HttpClientError, HttpRequest, HttpResponse, SyncHttpClient};
 use std::io::Read;
+
+/// Default maximum size of an HTTP response body, in bytes (1 MiB).
+///
+/// See [`UreqClient::with_max_response_bytes`].
+pub const DEFAULT_MAX_RESPONSE_BYTES: usize = 1024 * 1024;
 
 /// Synchronous `ureq` [`Agent`](ureq::Agent) wrapper.
 ///
@@ -79,27 +90,75 @@ use std::io::Read;
 ///
 /// See the [crate-level documentation](crate) for usage instructions.
 #[derive(Clone, Debug)]
-pub struct UreqClient(ureq::Agent);
+pub struct UreqClient {
+    inner: ureq::Agent,
+    max_response_bytes: usize,
+}
 
 impl From<ureq::Agent> for UreqClient {
     fn from(inner: ureq::Agent) -> Self {
-        Self(inner)
+        Self {
+            inner,
+            max_response_bytes: DEFAULT_MAX_RESPONSE_BYTES,
+        }
     }
 }
 
 impl UreqClient {
+    /// Sets the maximum size of an HTTP response body, in bytes.
+    ///
+    /// Requests fail with [`HttpClientError::Other`] if the response body exceeds this size. If the
+    /// response is compressed, the limit applies to the decompressed body. Defaults to
+    /// [`DEFAULT_MAX_RESPONSE_BYTES`]. Use [`usize::MAX`] to effectively disable the limit.
+    pub fn with_max_response_bytes(mut self, max_response_bytes: usize) -> Self {
+        self.max_response_bytes = max_response_bytes;
+        self
+    }
+
     fn run(
         &self,
         request: http::Request<impl ureq::AsSendBody>,
     ) -> Result<http::Response<ureq::Body>, Box<ureq::Error>> {
         let request = self
-            .0
+            .inner
             .configure_request(request)
             .http_status_as_error(false)
             .build();
 
-        self.0.run(request).map_err(Box::new)
+        self.inner.run(request).map_err(Box::new)
     }
+}
+
+fn response_too_large(max_response_bytes: usize) -> HttpClientError<ureq::Error> {
+    HttpClientError::Other(format!(
+        "response body exceeds the maximum size of {max_response_bytes} bytes"
+    ))
+}
+
+/// Returns an empty buffer with enough capacity for the response body if its `Content-Length` is
+/// known, or an error if the `Content-Length` exceeds the maximum size.
+fn new_body_buffer(
+    content_length_bytes: Option<u64>,
+    max_response_bytes: usize,
+) -> Result<Vec<u8>, HttpClientError<ureq::Error>> {
+    let Some(body_bytes) = content_length_bytes else {
+        return Ok(Vec::new());
+    };
+
+    let capacity_bytes = usize::try_from(body_bytes)
+        .ok()
+        .filter(|capacity_bytes| *capacity_bytes <= max_response_bytes)
+        .ok_or_else(|| response_too_large(max_response_bytes))?;
+
+    let mut body = Vec::new();
+    // The server controls this value, so return an error instead of panicking if it's too large to
+    // allocate. This can only happen if the caller set a very large limit.
+    body.try_reserve_exact(capacity_bytes).map_err(|err| {
+        HttpClientError::Other(format!(
+            "failed to allocate {capacity_bytes} bytes for response body: {err}"
+        ))
+    })?;
+    Ok(body)
 }
 
 impl SyncHttpClient for UreqClient {
@@ -121,8 +180,16 @@ impl SyncHttpClient for UreqClient {
             builder = builder.header(name, value);
         }
 
-        let mut body = Vec::new();
-        response.into_body().into_reader().read_to_end(&mut body)?;
+        let mut body = new_body_buffer(response.body().content_length(), self.max_response_bytes)?;
+        // Read up to one extra byte to detect whether the body exceeds the limit.
+        response
+            .into_body()
+            .into_reader()
+            .take((self.max_response_bytes as u64).saturating_add(1))
+            .read_to_end(&mut body)?;
+        if body.len() > self.max_response_bytes {
+            return Err(response_too_large(self.max_response_bytes));
+        }
 
         builder.body(body).map_err(HttpClientError::Http)
     }
@@ -132,23 +199,39 @@ impl SyncHttpClient for UreqClient {
 mod tests {
     use super::*;
 
+    use flate2::write::GzEncoder;
+    use flate2::Compression;
     use oauth2::basic::{BasicClient, BasicErrorResponseType};
     use oauth2::{AuthorizationCode, ClientId, RequestTokenError, TokenResponse, TokenUrl};
 
     use std::io::{BufRead, BufReader, Write};
     use std::net::TcpListener;
     use std::thread::JoinHandle;
+    use std::time::Duration;
 
     /// Serves a single canned response, returning the server's URL and the received request.
-    fn serve(status: &str, headers: &str, body: &str) -> (String, JoinHandle<String>) {
+    fn serve(status: &str, headers: &str, body: impl AsRef<[u8]>) -> (String, JoinHandle<String>) {
+        let mut response = format!(
+            "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\
+             Connection: close\r\n{headers}\r\n",
+            body.as_ref().len(),
+        )
+        .into_bytes();
+        response.extend_from_slice(body.as_ref());
+        serve_raw(response)
+    }
+
+    /// Serves a single response without a `Content-Length` header.
+    fn serve_without_length(status: &str, body_bytes: usize) -> (String, JoinHandle<String>) {
+        let mut response = format!("HTTP/1.1 {status}\r\nConnection: close\r\n\r\n").into_bytes();
+        response.resize(response.len() + body_bytes, b' ');
+        serve_raw(response)
+    }
+
+    /// Serves a single response consisting of the specified bytes.
+    fn serve_raw(response: Vec<u8>) -> (String, JoinHandle<String>) {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let url = format!("http://{}/token", listener.local_addr().unwrap());
-        let response = format!(
-            "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\
-             Connection: close\r\n{headers}\r\n{body}",
-            body.len(),
-        );
-
         let server = std::thread::spawn(move || {
             let (mut stream, _) = listener.accept().unwrap();
             let mut reader = BufReader::new(stream.try_clone().unwrap());
@@ -167,7 +250,7 @@ mod tests {
             reader.read_exact(&mut body).unwrap();
             request.push_str(std::str::from_utf8(&body).unwrap());
 
-            stream.write_all(response.as_bytes()).unwrap();
+            stream.write_all(&response).unwrap();
             request
         });
 
@@ -262,6 +345,142 @@ mod tests {
         let response = http_client().call(request).unwrap();
         server.join().unwrap();
         assert_eq!(response.status(), http::StatusCode::FOUND);
+    }
+
+    fn get(client: &UreqClient, url: String) -> Result<HttpResponse, HttpClientError<ureq::Error>> {
+        client.call(http::Request::get(url).body(Vec::new()).unwrap())
+    }
+
+    fn assert_too_large(
+        result: Result<HttpResponse, HttpClientError<ureq::Error>>,
+        max_response_bytes: usize,
+    ) {
+        match result {
+            Err(HttpClientError::Other(message)) => assert_eq!(
+                message,
+                format!("response body exceeds the maximum size of {max_response_bytes} bytes")
+            ),
+            other => panic!("unexpected result: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn test_max_response_bytes() {
+        let default_client = http_client();
+        let small_client = http_client().with_max_response_bytes(10);
+        let empty_client = http_client().with_max_response_bytes(0);
+
+        for (client, max_response_bytes) in [
+            (&default_client, 1024 * 1024),
+            (&small_client, 10),
+            (&empty_client, 0),
+        ] {
+            // The limit is inclusive.
+            {
+                let (url, server) = serve("200 OK", "", vec![b' '; max_response_bytes]);
+                let response = get(client, url).unwrap();
+                server.join().unwrap();
+                assert_eq!(response.body().len(), max_response_bytes);
+                // The buffer should have been allocated once, based on the `Content-Length`.
+                assert_eq!(response.body().capacity(), max_response_bytes);
+            }
+            {
+                let (url, server) = serve_without_length("200 OK", max_response_bytes);
+                let response = get(client, url).unwrap();
+                server.join().unwrap();
+                assert_eq!(response.body().len(), max_response_bytes);
+            }
+
+            // The limit also applies to error responses.
+            for status in ["200 OK", "400 Bad Request"] {
+                let (url, server) = serve_without_length(status, max_response_bytes + 1);
+                let result = get(client, url);
+                server.join().unwrap();
+                assert_too_large(result, max_response_bytes);
+            }
+        }
+    }
+
+    #[test]
+    fn test_max_response_bytes_disabled() {
+        let client = http_client().with_max_response_bytes(usize::MAX);
+        let (url, server) = serve("200 OK", "", vec![b' '; DEFAULT_MAX_RESPONSE_BYTES + 1]);
+        let response = get(&client, url).unwrap();
+        server.join().unwrap();
+        assert_eq!(response.body().len(), DEFAULT_MAX_RESPONSE_BYTES + 1);
+    }
+
+    /// Serves response headers with the specified `Content-Length`, but never sends the body.
+    fn serve_length_only(content_length_bytes: u64) -> (String, JoinHandle<()>) {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/token", listener.local_addr().unwrap());
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            write!(
+                stream,
+                "HTTP/1.1 200 OK\r\nContent-Length: {content_length_bytes}\r\n\r\n"
+            )
+            .unwrap();
+            // Wait for the client to close the connection. If it waits for the body instead, close
+            // the connection after a timeout so that the test fails instead of hanging.
+            stream
+                .set_read_timeout(Some(Duration::from_secs(10)))
+                .unwrap();
+            let _ = stream.read_to_end(&mut Vec::new());
+        });
+        (url, server)
+    }
+
+    #[test]
+    fn test_content_length_too_large() {
+        let (url, server) = serve_length_only(DEFAULT_MAX_RESPONSE_BYTES as u64 + 1);
+        assert_too_large(get(&http_client(), url), DEFAULT_MAX_RESPONSE_BYTES);
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn test_content_length_allocation_failure() {
+        let client = http_client().with_max_response_bytes(usize::MAX);
+        let (url, server) = serve_length_only(isize::MAX as u64 + 1);
+        match get(&client, url) {
+            Err(HttpClientError::Other(message)) => {
+                assert!(message.starts_with("failed to allocate"), "{message}")
+            }
+            other => panic!("unexpected result: {other:?}"),
+        }
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn test_max_response_bytes_endless_body() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/token", listener.local_addr().unwrap());
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            stream
+                .write_all(b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n")
+                .unwrap();
+            // Keep sending chunks until the client closes the connection.
+            while stream.write_all(b"8\r\n        \r\n").is_ok() {}
+        });
+
+        assert_too_large(get(&http_client(), url), DEFAULT_MAX_RESPONSE_BYTES);
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn test_max_response_bytes_compressed() {
+        let mut encoder = GzEncoder::new(Vec::new(), Compression::default());
+        encoder
+            .write_all(&vec![b' '; DEFAULT_MAX_RESPONSE_BYTES + 1])
+            .unwrap();
+        let compressed = encoder.finish().unwrap();
+        assert!(compressed.len() < DEFAULT_MAX_RESPONSE_BYTES / 100);
+
+        let (url, server) = serve("200 OK", "Content-Encoding: gzip\r\n", compressed);
+        let result = get(&http_client(), url);
+        server.join().unwrap();
+        assert_too_large(result, DEFAULT_MAX_RESPONSE_BYTES);
     }
 
     #[test]

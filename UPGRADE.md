@@ -74,6 +74,9 @@ Error responses from the server (e.g., `invalid_grant`) are now returned as
 `RequestTokenError::ServerResponse`. Previously, the `ureq` client returned all 4xx and 5xx responses
 as `RequestTokenError::Request`, without parsing the response body.
 
+To prevent resource exhaustion, response bodies larger than 1 MiB are now rejected by default. To
+change this limit, use `UreqClient::with_max_response_bytes()`.
+
 ### Replace the `curl` HTTP client
 
 Support for the `curl` HTTP client has been removed, including the `curl` feature flag,

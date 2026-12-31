@@ -18,3 +18,5 @@ ureq = { version = "3", default-features = false }
 
 [dev-dependencies]
 anyhow = "1.0"
+flate2 = "1.0"
+ureq = { version = "3", default-features = false, features = ["gzip"] }

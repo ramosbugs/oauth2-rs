@@ -55,7 +55,7 @@ To continue using `ureq`:
    your `Cargo.toml`:
    ```toml
    oauth2 = "6.0.0-alpha.1"
-   oauth2-ureq = "0.1"
+   oauth2-ureq = "0.1.0-alpha.1"
    # Select a TLS backend via ureq's own feature flags. The default features include rustls.
    ureq = "3"
    ```

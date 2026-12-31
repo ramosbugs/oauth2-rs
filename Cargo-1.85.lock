@@ -642,7 +642,7 @@ dependencies = [
 
 [[package]]
 name = "oauth2-ureq"
-version = "0.1.0"
+version = "0.1.0-alpha.1"
 dependencies = [
  "anyhow",
  "oauth2",

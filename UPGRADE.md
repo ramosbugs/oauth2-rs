@@ -28,7 +28,7 @@ To continue using `reqwest`:
    ```toml
    oauth2 = "6.0.0-alpha.1"
    # The `blocking` feature is only needed for the synchronous client.
-   oauth2-reqwest = { version = "0.1", features = ["blocking"] }
+   oauth2-reqwest = { version = "0.2.0-alpha.1", features = ["blocking"] }
    # A TLS provider (e.g., `rustls` or `native-tls`) is required.
    reqwest = { version = "0.13", features = ["rustls"] }
    ```

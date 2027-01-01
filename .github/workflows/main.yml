@@ -37,15 +37,15 @@ jobs:
     # Steps represent a sequence of tasks that will be executed as part of the job
     steps:
       # Checks-out your repository under $GITHUB_WORKSPACE, so your job can access it
-      - uses: actions/checkout@v2
+      - uses: actions/checkout@v7
 
       - name: Install Rust toolchain
-        uses: actions-rs/toolchain@v1
-        with:
-          toolchain: ${{ matrix.rust_os.rust }}
-          override: true
-          components: clippy, rustfmt
-          target: wasm32-unknown-unknown
+        env:
+          RUST_VERSION: ${{ matrix.rust_os.rust }}
+        run: |
+          rustup toolchain install "$RUST_VERSION" --profile minimal --no-self-update \
+            --component clippy,rustfmt --target wasm32-unknown-unknown
+          rustup default "$RUST_VERSION"
 
       # Newer dependency versions may not support the MSRV, so we use a Cargo.lock file for those
       # builds.

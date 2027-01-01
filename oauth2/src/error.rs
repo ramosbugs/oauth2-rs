@@ -138,6 +138,10 @@ where
 mod tests {
     use crate::basic::{BasicErrorResponse, BasicErrorResponseType};
 
+    // WASM doesn't support the built-in `#[test]`, so use `wasm-bindgen-test` instead.
+    #[cfg(target_arch = "wasm32")]
+    use wasm_bindgen_test::wasm_bindgen_test as test;
+
     #[test]
     fn test_error_response_serializer() {
         assert_eq!(

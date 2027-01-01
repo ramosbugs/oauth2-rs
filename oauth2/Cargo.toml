@@ -33,6 +33,10 @@ serde_path_to_error = "0.1.2"
 zeroize = { version = "1.8", features = ["serde"] }
 
 [dev-dependencies]
+reqwest = { version = "0.13", default-features = false }
+
+# These are used by the examples, which don't support WASM.
+[target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
 hex = "0.4"
 hmac = "0.13"
 uuid = { version = "1.10", features = ["v4"] }
@@ -40,3 +44,8 @@ anyhow = "1.0"
 tokio = { version = "1.0", features = ["full"] }
 oauth2-reqwest = { path = "../oauth2-reqwest", features = ["blocking"] }
 reqwest = { version = "0.13", default-features = false, features = ["rustls"] }
+
+[target.'cfg(target_arch = "wasm32")'.dev-dependencies]
+getrandom = { version = "0.4", features = ["wasm_js"] }
+jiff = { version = "1.0", default-features = false, features = ["js"] }
+wasm-bindgen-test = "0.3"

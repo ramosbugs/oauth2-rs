@@ -201,6 +201,10 @@ mod tests {
 
     use std::borrow::Cow;
 
+    // WASM doesn't support the built-in `#[test]`, so use `wasm-bindgen-test` instead.
+    #[cfg(target_arch = "wasm32")]
+    use wasm_bindgen_test::wasm_bindgen_test as test;
+
     #[test]
     fn test_authorize_url() {
         let client = new_client();

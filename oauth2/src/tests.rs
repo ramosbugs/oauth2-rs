@@ -19,6 +19,10 @@ use http::HeaderValue;
 use thiserror::Error;
 use url::Url;
 
+// WASM doesn't support the built-in `#[test]`, so use `wasm-bindgen-test` instead.
+#[cfg(target_arch = "wasm32")]
+use wasm_bindgen_test::wasm_bindgen_test as test;
+
 pub(crate) fn new_client(
 ) -> BasicClient<EndpointSet, EndpointNotSet, EndpointNotSet, EndpointNotSet, EndpointSet> {
     BasicClient::new(ClientId::new("aaa".to_string()))

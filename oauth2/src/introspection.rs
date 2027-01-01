@@ -502,6 +502,10 @@ mod tests {
     use http::{HeaderValue, Response, StatusCode};
     use jiff::Timestamp;
 
+    // WASM doesn't support the built-in `#[test]`, so use `wasm-bindgen-test` instead.
+    #[cfg(target_arch = "wasm32")]
+    use wasm_bindgen_test::wasm_bindgen_test as test;
+
     #[test]
     fn test_token_introspection_timestamp_range() {
         let parse = |exp: &str| {

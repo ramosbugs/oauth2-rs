@@ -948,6 +948,10 @@ mod tests {
     use std::sync::Mutex;
     use std::time::Duration;
 
+    // WASM doesn't support the built-in `#[test]`, so use `wasm-bindgen-test` instead.
+    #[cfg(target_arch = "wasm32")]
+    use wasm_bindgen_test::wasm_bindgen_test as test;
+
     fn new_device_auth_details(expires_in: u32) -> StandardDeviceAuthorizationResponse {
         let body = format!(
             "{{\
@@ -1457,7 +1461,8 @@ mod tests {
         );
     }
 
-    #[tokio::test]
+    #[cfg_attr(not(target_arch = "wasm32"), tokio::test)]
+    #[cfg_attr(target_arch = "wasm32", test)]
     async fn test_device_auth_async_response_time() {
         let received_at = Timestamp::from_second(42).unwrap();
         let details: StandardDeviceAuthorizationResponse = new_client()

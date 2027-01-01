@@ -1,3 +1,6 @@
+//! These tests run on both native and WASM targets. Only the mock server has a separate
+//! implementation for each since WASM can't listen on a socket.
+
 use super::*;
 
 use flate2::write::GzEncoder;
@@ -11,6 +14,13 @@ mod native;
 use native::{new_reqwest_client, MockServer};
 #[cfg(not(target_arch = "wasm32"))]
 use tokio::test;
+
+#[cfg(target_arch = "wasm32")]
+mod wasm;
+#[cfg(target_arch = "wasm32")]
+use wasm::{new_reqwest_client, MockServer};
+#[cfg(target_arch = "wasm32")]
+use wasm_bindgen_test::wasm_bindgen_test as test;
 
 type GetResult = Result<HttpResponse, HttpClientError<reqwest::Error>>;
 

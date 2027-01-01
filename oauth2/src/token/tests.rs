@@ -20,6 +20,10 @@ use http::{HeaderValue, Response, StatusCode};
 use std::borrow::Cow;
 use std::time::Duration;
 
+// WASM doesn't support the built-in `#[test]`, so use `wasm-bindgen-test` instead.
+#[cfg(target_arch = "wasm32")]
+use wasm_bindgen_test::wasm_bindgen_test as test;
+
 // Because the secret types don't implement PartialEq, we can't directly use == to compare tokens.
 fn assert_token_eq<EF, TT>(a: &StandardTokenResponse<EF, TT>, b: &StandardTokenResponse<EF, TT>)
 where

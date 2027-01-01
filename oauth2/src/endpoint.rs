@@ -294,6 +294,10 @@ mod tests {
 
     use http::{Response, StatusCode};
 
+    // WASM doesn't support the built-in `#[test]`, so use `wasm-bindgen-test` instead.
+    #[cfg(target_arch = "wasm32")]
+    use wasm_bindgen_test::wasm_bindgen_test as test;
+
     #[test]
     fn test_urlencode_params() {
         assert_eq!(urlencode_params(&[]), "");
@@ -305,7 +309,8 @@ mod tests {
         assert_eq!(urlencode_params(&[("&", "é:")]), "%26=%C3%A9%3A");
     }
 
-    #[tokio::test]
+    #[cfg_attr(not(target_arch = "wasm32"), tokio::test)]
+    #[cfg_attr(target_arch = "wasm32", test)]
     async fn test_async_client_closure() {
         let client = new_client();
 

@@ -361,6 +361,10 @@ pub fn variant_name<T: Serialize>(t: &T) -> &'static str {
 mod tests {
     use serde::Deserialize;
 
+    // WASM doesn't support the built-in `#[test]`, so use `wasm-bindgen-test` instead.
+    #[cfg(target_arch = "wasm32")]
+    use wasm_bindgen_test::wasm_bindgen_test as test;
+
     #[derive(Deserialize, Debug, Clone)]
     pub struct ObjectWithOptionalStringOrVecString {
         #[serde(deserialize_with = "crate::helpers::deserialize_optional_string_or_vec_string")]

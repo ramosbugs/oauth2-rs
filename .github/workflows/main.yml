@@ -94,3 +94,20 @@ jobs:
           fi
           # Make sure the build failed for the expected reason.
           grep -F 'you may need to enable the "wasm_js" crate feature' "$LOG"
+
+      # The `wasm-bindgen-cli` version must match the `wasm-bindgen` version in the Cargo.lock file.
+      # It requires a newer Rust version than our MSRV, so we only run these tests on stable.
+      - name: Install WASM test runner
+        if: ${{ matrix.rust_os.rust == 'stable' }}
+        shell: bash
+        run: |
+          VERSION="$(cargo metadata --format-version 1 \
+            | jq -er '.packages[] | select(.name == "wasm-bindgen") | .version')"
+          cargo install --locked wasm-bindgen-cli --version "$VERSION"
+      # These tests run in Node.js, which is preinstalled. `oauth2-ureq` doesn't support WASM.
+      - name: Run WASM tests
+        if: ${{ matrix.rust_os.rust == 'stable' }}
+        env:
+          CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_RUNNER: wasm-bindgen-test-runner
+        run: |
+          cargo test --target wasm32-unknown-unknown -p oauth2 -p oauth2-reqwest --lib

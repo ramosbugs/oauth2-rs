@@ -73,11 +73,53 @@ jobs:
         if: ${{ matrix.rust_os.rust == '1.85.0' }}
         run: cargo ${CARGO_LOCKED} clippy --all --all-features -- --deny warnings
 
-      - name: Audit
+      # Building these tools from source is slow, so cache the installed binaries. The cache key
+      # includes the runner image since the binaries may depend on its system libraries.
+      - name: Configure cargo tools
+        id: cargo-tools
         if: ${{ matrix.rust_os.rust == 'stable' }}
         run: |
-          cargo ${CARGO_LOCKED} install --force cargo-audit
-          cargo ${CARGO_LOCKED} audit
+          echo "CARGO_INSTALL_ROOT=$HOME/.cargo-tools" >> "$GITHUB_ENV"
+          echo "$HOME/.cargo-tools/bin" >> "$GITHUB_PATH"
+          echo "key-prefix=cargo-tools-$ImageOS-$(uname -m)-" >> "$GITHUB_OUTPUT"
+      - name: Restore cargo tools
+        id: restore-cargo-tools
+        if: ${{ matrix.rust_os.rust == 'stable' }}
+        uses: actions/cache/restore@v6
+        with:
+          path: ~/.cargo-tools
+          # We don't know which versions are needed yet, so restore the most recent cache.
+          key: ${{ steps.cargo-tools.outputs.key-prefix }}
+          restore-keys: ${{ steps.cargo-tools.outputs.key-prefix }}
+      # This only builds tools that are missing or outdated. The `wasm-bindgen-cli` version must
+      # match the `wasm-bindgen` version in the Cargo.lock file.
+      - name: Install cargo tools
+        id: install-cargo-tools
+        if: ${{ matrix.rust_os.rust == 'stable' }}
+        shell: bash
+        env:
+          KEY_PREFIX: ${{ steps.cargo-tools.outputs.key-prefix }}
+        run: |
+          cargo install cargo-audit
+          WASM_BINDGEN_VERSION="$(cargo metadata --format-version 1 \
+            | jq -er '.packages[] | select(.name == "wasm-bindgen") | .version')"
+          cargo install --locked wasm-bindgen-cli --version "$WASM_BINDGEN_VERSION"
+          # This file lists the version of each installed tool.
+          HASH="$(sha256sum "$CARGO_INSTALL_ROOT/.crates.toml" | cut -d ' ' -f 1)"
+          echo "key=$KEY_PREFIX$HASH" >> "$GITHUB_OUTPUT"
+      # Caches can't be modified, so save a new one if any of the tools changed.
+      - name: Save cargo tools
+        if: >-
+          ${{ matrix.rust_os.rust == 'stable' && steps.install-cargo-tools.outputs.key !=
+          steps.restore-cargo-tools.outputs.cache-matched-key }}
+        uses: actions/cache/save@v6
+        with:
+          path: ~/.cargo-tools
+          key: ${{ steps.install-cargo-tools.outputs.key }}
+
+      - name: Audit
+        if: ${{ matrix.rust_os.rust == 'stable' }}
+        run: cargo ${CARGO_LOCKED} audit
 
       # `oauth2` requires WASM users to enable `getrandom`'s `wasm_js` feature themselves, which the
       # `wasm-test` crate does via its own `wasm_js` feature.
@@ -95,16 +137,8 @@ jobs:
           # Make sure the build failed for the expected reason.
           grep -F 'you may need to enable the "wasm_js" crate feature' "$LOG"
 
-      # The `wasm-bindgen-cli` version must match the `wasm-bindgen` version in the Cargo.lock file.
-      # It requires a newer Rust version than our MSRV, so we only run these tests on stable.
-      - name: Install WASM test runner
-        if: ${{ matrix.rust_os.rust == 'stable' }}
-        shell: bash
-        run: |
-          VERSION="$(cargo metadata --format-version 1 \
-            | jq -er '.packages[] | select(.name == "wasm-bindgen") | .version')"
-          cargo install --locked wasm-bindgen-cli --version "$VERSION"
       # These tests run in Node.js, which is preinstalled. `oauth2-ureq` doesn't support WASM.
+      # `wasm-bindgen-cli` requires a newer Rust version than our MSRV, so only run them on stable.
       - name: Run WASM tests
         if: ${{ matrix.rust_os.rust == 'stable' }}
         env:

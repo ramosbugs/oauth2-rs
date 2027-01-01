@@ -103,20 +103,114 @@
 //! # Ok(())
 //! # }
 //! ```
+//!
+//! ## Response Size Limit
+//!
+//! To prevent a malicious server from exhausting the client's memory, response bodies larger than
+//! [`DEFAULT_MAX_RESPONSE_BYTES`] (1 MiB) are rejected with an error. Use
+//! [`ReqwestClient::with_max_response_bytes`] or `ReqwestBlockingClient::with_max_response_bytes`
+//! to change this limit.
+use futures_core::Stream;
 use oauth2::{http, AsyncHttpClient, HttpClientError, HttpRequest, HttpResponse};
-use std::future::Future;
-use std::pin::Pin;
+use std::future::{poll_fn, Future};
+use std::pin::{pin, Pin};
+
+/// Default maximum size of an HTTP response body, in bytes (1 MiB).
+///
+/// See [`ReqwestClient::with_max_response_bytes`].
+pub const DEFAULT_MAX_RESPONSE_BYTES: usize = 1024 * 1024;
 
 /// Asynchronous `reqwest` [`Client`](reqwest::Client) wrapper.
 ///
 /// See the [crate-level documentation](crate) for usage instructions.
-#[derive(Clone, Debug, Default)]
-pub struct ReqwestClient(reqwest::Client);
+#[derive(Clone, Debug)]
+pub struct ReqwestClient {
+    inner: reqwest::Client,
+    max_response_bytes: usize,
+}
+
+impl ReqwestClient {
+    /// Sets the maximum size of an HTTP response body, in bytes.
+    ///
+    /// Requests fail with [`HttpClientError::Other`] if the response body exceeds this size. If the
+    /// response is compressed, the limit applies to the decompressed body. Defaults to
+    /// [`DEFAULT_MAX_RESPONSE_BYTES`]. Use [`usize::MAX`] to effectively disable the limit.
+    pub fn with_max_response_bytes(mut self, max_response_bytes: usize) -> Self {
+        self.max_response_bytes = max_response_bytes;
+        self
+    }
+}
+
+impl Default for ReqwestClient {
+    fn default() -> Self {
+        reqwest::Client::default().into()
+    }
+}
 
 impl From<reqwest::Client> for ReqwestClient {
     fn from(inner: reqwest::Client) -> Self {
-        Self(inner)
+        Self {
+            inner,
+            max_response_bytes: DEFAULT_MAX_RESPONSE_BYTES,
+        }
     }
+}
+
+fn response_too_large(max_response_bytes: usize) -> HttpClientError<reqwest::Error> {
+    HttpClientError::Other(format!(
+        "response body exceeds the maximum size of {max_response_bytes} bytes"
+    ))
+}
+
+/// Returns an empty buffer with enough capacity for the response body if its `Content-Length` is
+/// known, or an error if the `Content-Length` exceeds the maximum size.
+fn new_body_buffer(
+    content_length_bytes: Option<u64>,
+    max_response_bytes: usize,
+) -> Result<Vec<u8>, HttpClientError<reqwest::Error>> {
+    let Some(body_bytes) = content_length_bytes else {
+        return Ok(Vec::new());
+    };
+
+    let capacity_bytes = usize::try_from(body_bytes)
+        .ok()
+        .filter(|capacity_bytes| *capacity_bytes <= max_response_bytes)
+        .ok_or_else(|| response_too_large(max_response_bytes))?;
+
+    let mut body = Vec::new();
+    // The server controls this value, so return an error instead of panicking if it's too large to
+    // allocate. This can only happen if the caller set a very large limit.
+    body.try_reserve_exact(capacity_bytes).map_err(|err| {
+        HttpClientError::Other(format!(
+            "failed to allocate {capacity_bytes} bytes for response body: {err}"
+        ))
+    })?;
+    Ok(body)
+}
+
+/// Reads the response body, unless it exceeds the maximum size.
+///
+/// This uses `bytes_stream()` instead of `chunk()` since `reqwest` doesn't support the latter on
+/// WASM.
+async fn read_body(
+    response: reqwest::Response,
+    max_response_bytes: usize,
+) -> Result<Vec<u8>, HttpClientError<reqwest::Error>> {
+    // Browsers may return the length of the compressed body, in which case the buffer can still
+    // grow.
+    let mut body = new_body_buffer(response.content_length(), max_response_bytes)?;
+    let mut stream = pin!(response.bytes_stream());
+    while let Some(chunk) = poll_fn(|cx| stream.as_mut().poll_next(cx))
+        .await
+        .transpose()
+        .map_err(Box::new)?
+    {
+        if chunk.len() > max_response_bytes - body.len() {
+            return Err(response_too_large(max_response_bytes));
+        }
+        body.extend_from_slice(&chunk);
+    }
+    Ok(body)
 }
 
 impl<'c> AsyncHttpClient<'c> for ReqwestClient {
@@ -131,7 +225,7 @@ impl<'c> AsyncHttpClient<'c> for ReqwestClient {
     fn call(&'c self, request: HttpRequest) -> Self::Future {
         Box::pin(async move {
             let response = self
-                .0
+                .inner
                 .execute(request.try_into().map_err(Box::new)?)
                 .await
                 .map_err(Box::new)?;
@@ -148,7 +242,7 @@ impl<'c> AsyncHttpClient<'c> for ReqwestClient {
             }
 
             builder
-                .body(response.bytes().await.map_err(Box::new)?.to_vec())
+                .body(read_body(response, self.max_response_bytes).await?)
                 .map_err(HttpClientError::Http)
         })
     }
@@ -159,20 +253,44 @@ pub use blocking::ReqwestBlockingClient;
 
 #[cfg(all(feature = "blocking", not(target_arch = "wasm32")))]
 mod blocking {
+    use crate::{new_body_buffer, response_too_large, DEFAULT_MAX_RESPONSE_BYTES};
+
     use oauth2::{http, HttpClientError, HttpRequest, HttpResponse};
+    use std::io::Read;
 
     /// Synchronous `reqwest` blocking [`Client`](reqwest::blocking::Client) wrapper.
     ///
     /// See the [crate-level documentation](crate) for usage instructions.
-    #[derive(Clone, Debug, Default)]
-    pub struct ReqwestBlockingClient(reqwest::blocking::Client);
+    #[derive(Clone, Debug)]
+    pub struct ReqwestBlockingClient {
+        inner: reqwest::blocking::Client,
+        max_response_bytes: usize,
+    }
+
+    impl ReqwestBlockingClient {
+        /// Sets the maximum size of an HTTP response body, in bytes.
+        ///
+        /// Requests fail with [`HttpClientError::Other`] if the response body exceeds this size. If
+        /// the response is compressed, the limit applies to the decompressed body. Defaults to
+        /// [`DEFAULT_MAX_RESPONSE_BYTES`]. Use [`usize::MAX`] to effectively disable the limit.
+        pub fn with_max_response_bytes(mut self, max_response_bytes: usize) -> Self {
+            self.max_response_bytes = max_response_bytes;
+            self
+        }
+    }
+
+    impl Default for ReqwestBlockingClient {
+        fn default() -> Self {
+            reqwest::blocking::Client::default().into()
+        }
+    }
 
     impl oauth2::SyncHttpClient for ReqwestBlockingClient {
         type Error = HttpClientError<reqwest::Error>;
 
         fn call(&self, request: HttpRequest) -> Result<HttpResponse, Self::Error> {
-            let mut response = self
-                .0
+            let response = self
+                .inner
                 .execute(request.try_into().map_err(Box::new)?)
                 .map_err(Box::new)?;
 
@@ -184,8 +302,14 @@ mod blocking {
                 builder = builder.header(name, value);
             }
 
-            let mut body = Vec::new();
-            <reqwest::blocking::Response as std::io::Read>::read_to_end(&mut response, &mut body)?;
+            let mut body = new_body_buffer(response.content_length(), self.max_response_bytes)?;
+            // Read up to one extra byte to detect whether the body exceeds the limit.
+            response
+                .take((self.max_response_bytes as u64).saturating_add(1))
+                .read_to_end(&mut body)?;
+            if body.len() > self.max_response_bytes {
+                return Err(response_too_large(self.max_response_bytes));
+            }
 
             builder.body(body).map_err(HttpClientError::Http)
         }
@@ -193,7 +317,13 @@ mod blocking {
 
     impl From<reqwest::blocking::Client> for ReqwestBlockingClient {
         fn from(inner: reqwest::blocking::Client) -> Self {
-            Self(inner)
+            Self {
+                inner,
+                max_response_bytes: DEFAULT_MAX_RESPONSE_BYTES,
+            }
         }
     }
 }
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod tests;

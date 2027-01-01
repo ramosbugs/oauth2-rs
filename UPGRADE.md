@@ -43,6 +43,10 @@ To continue using `reqwest`:
    let http_client = oauth2_reqwest::ReqwestClient::from(reqwest_client);
    ```
 
+To prevent resource exhaustion, response bodies larger than 1 MiB are now rejected by default. To
+change this limit, use `ReqwestClient::with_max_response_bytes()` or
+`ReqwestBlockingClient::with_max_response_bytes()`.
+
 ### Use the `oauth2-ureq` crate for the `ureq` HTTP client
 
 The `ureq` feature flag, the `oauth2::ureq` re-export, and the `SyncHttpClient` implementation for
